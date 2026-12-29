@@ -1,0 +1,277 @@
+// ============================================================================
+// browser/font.pnk — punkSans: 100% Native Vector Anti-Aliased Font Engine
+// Zero external fonts, zero FreeType, zero pre-baked TTF bitmaps!
+// Every glyph is defined as normalized geometric strokes in pure punk and
+// rasterized at runtime using a 16-level Signed Distance Field (SDF) engine.
+// ============================================================================
+
+fn blend16(bg: i64, fg: i64, a: i64) -> i64 {
+    if a >= 15 { return fg }
+    if a <= 0 { return bg }
+    let inv = 15 - a
+    let r = (((bg >> 16) & 255) * inv + ((fg >> 16) & 255) * a) / 15
+    let g = (((bg >> 8) & 255) * inv + ((fg >> 8) & 255) * a) / 15
+    let b = ((bg & 255) * inv + (fg & 255) * a) / 15
+    return (r << 16) | (g << 8) | b
+}
+
+// Minimum squared distance from point (px,py) to line segment (x0,y0)-(x1,y1) in 0..1000 space
+fn dist2_seg(px: i64, py: i64, x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let l2 = dx * dx + dy * dy
+    if l2 == 0 {
+        let ex = px - x0
+        let ey = py - y0
+        return ex * ex + ey * ey
+    }
+    let mut t = ((px - x0) * dx + (py - y0) * dy) * 256 / l2
+    if t < 0 { t = 0 }
+    if t > 256 { t = 256 }
+    let qx = x0 + (dx * t) / 256
+    let qy = y0 + (dy * t) / 256
+    let ex = px - qx
+    let ey = py - qy
+    return ex * ex + ey * ey
+}
+
+fn add_seg(s: &mut VecI64, x0: i64, y0: i64, x1: i64, y1: i64) -> void {
+    vec_push(s, x0 * 10)
+    vec_push(s, y0 * 10)
+    vec_push(s, x1 * 10)
+    vec_push(s, y1 * 10)
+}
+
+// Geometric sans-serif stroke definitions in 0..100 coordinates (baseline y=76, cap y=18, x-height y=38, descender y=94)
+// Returns proportional advance width in 0..100 space
+fn glyph_strokes(ch: i64, s: &mut VecI64) -> i64 {
+    vec_clear(s)
+    if ch == 32 { return 34 } // space
+    // Uppercase A-Z
+    if ch == 65 { add_seg(s,10,76,42,18) add_seg(s,42,18,74,76) add_seg(s,22,56,62,56) return 84 } // A
+    if ch == 66 { add_seg(s,14,18,14,76) add_seg(s,14,18,52,18) add_seg(s,52,18,64,26) add_seg(s,64,26,64,38) add_seg(s,64,38,52,46) add_seg(s,14,46,56,46) add_seg(s,56,46,68,54) add_seg(s,68,54,68,68) add_seg(s,68,68,54,76) add_seg(s,54,76,14,76) return 82 } // B
+    if ch == 67 { add_seg(s,68,28,54,18) add_seg(s,54,18,32,18) add_seg(s,32,18,16,32) add_seg(s,16,32,16,62) add_seg(s,16,62,32,76) add_seg(s,32,76,54,76) add_seg(s,54,76,68,66) return 82 } // C
+    if ch == 68 { add_seg(s,14,18,14,76) add_seg(s,14,18,46,18) add_seg(s,46,18,66,32) add_seg(s,66,32,66,62) add_seg(s,66,62,46,76) add_seg(s,46,76,14,76) return 82 } // D
+    if ch == 69 { add_seg(s,16,18,16,76) add_seg(s,16,18,66,18) add_seg(s,16,46,58,46) add_seg(s,16,76,66,76) return 78 } // E
+    if ch == 70 { add_seg(s,16,18,16,76) add_seg(s,16,18,66,18) add_seg(s,16,47,56,47) return 74 } // F
+    if ch == 71 { add_seg(s,68,28,54,18) add_seg(s,54,18,32,18) add_seg(s,32,18,16,32) add_seg(s,16,32,16,62) add_seg(s,16,62,32,76) add_seg(s,32,76,56,76) add_seg(s,56,76,68,64) add_seg(s,68,64,68,50) add_seg(s,68,50,46,50) return 84 } // G
+    if ch == 72 { add_seg(s,16,18,16,76) add_seg(s,66,18,66,76) add_seg(s,16,46,66,46) return 84 } // H
+    if ch == 73 { add_seg(s,26,18,26,76) add_seg(s,14,18,38,18) add_seg(s,14,76,38,76) return 52 } // I
+    if ch == 74 { add_seg(s,52,18,52,62) add_seg(s,52,62,40,76) add_seg(s,40,76,22,76) add_seg(s,22,76,12,66) return 68 } // J
+    if ch == 75 { add_seg(s,16,18,16,76) add_seg(s,66,18,16,48) add_seg(s,32,38,68,76) return 82 } // K
+    if ch == 76 { add_seg(s,16,18,16,76) add_seg(s,16,76,64,76) return 74 } // L
+    if ch == 77 { add_seg(s,12,76,12,18) add_seg(s,12,18,46,60) add_seg(s,46,60,80,18) add_seg(s,80,18,80,76) return 94 } // M
+    if ch == 78 { add_seg(s,16,76,16,18) add_seg(s,16,18,66,76) add_seg(s,66,76,66,18) return 84 } // N
+    if ch == 79 { add_seg(s,34,18,54,18) add_seg(s,54,18,70,32) add_seg(s,70,32,70,62) add_seg(s,70,62,54,76) add_seg(s,54,76,34,76) add_seg(s,34,76,18,62) add_seg(s,18,62,18,32) add_seg(s,18,32,34,18) return 88 } // O
+    if ch == 80 { add_seg(s,16,18,16,76) add_seg(s,16,18,52,18) add_seg(s,52,18,66,28) add_seg(s,66,28,66,40) add_seg(s,66,40,52,50) add_seg(s,52,50,16,50) return 80 } // P
+    if ch == 81 { add_seg(s,34,18,54,18) add_seg(s,54,18,70,32) add_seg(s,70,32,70,62) add_seg(s,70,62,54,76) add_seg(s,54,76,34,76) add_seg(s,34,76,18,62) add_seg(s,18,62,18,32) add_seg(s,18,32,34,18) add_seg(s,50,60,74,84) return 88 } // Q
+    if ch == 82 { add_seg(s,16,18,16,76) add_seg(s,16,18,52,18) add_seg(s,52,18,66,28) add_seg(s,66,28,66,38) add_seg(s,66,38,52,48) add_seg(s,52,48,16,48) add_seg(s,44,48,68,76) return 82 } // R
+    if ch == 83 { add_seg(s,66,26,52,18) add_seg(s,52,18,30,18) add_seg(s,30,18,16,28) add_seg(s,16,28,16,38) add_seg(s,16,38,30,45) add_seg(s,30,45,54,50) add_seg(s,54,50,68,58) add_seg(s,68,58,68,68) add_seg(s,68,68,52,76) add_seg(s,52,76,28,76) add_seg(s,28,76,14,68) return 82 } // S
+    if ch == 84 { add_seg(s,10,18,70,18) add_seg(s,40,18,40,76) return 80 } // T
+    if ch == 85 { add_seg(s,16,18,16,60) add_seg(s,16,60,30,76) add_seg(s,30,76,52,76) add_seg(s,52,76,66,60) add_seg(s,66,60,66,18) return 84 } // U
+    if ch == 86 { add_seg(s,12,18,42,76) add_seg(s,42,76,72,18) return 84 } // V
+    if ch == 87 { add_seg(s,10,18,26,76) add_seg(s,26,76,46,34) add_seg(s,46,34,66,76) add_seg(s,66,76,82,18) return 94 } // W
+    if ch == 88 { add_seg(s,14,18,68,76) add_seg(s,68,18,14,76) return 82 } // X
+    if ch == 89 { add_seg(s,12,18,42,48) add_seg(s,72,18,42,48) add_seg(s,42,48,42,76) return 82 } // Y
+    if ch == 90 { add_seg(s,14,18,66,18) add_seg(s,66,18,14,76) add_seg(s,14,76,66,76) return 80 } // Z
+
+    // Lowercase a-z (clean modern sans proportions, x-height y=38, baseline y=76, descender y=94)
+    if ch == 97  { add_seg(s,18,44,32,38) add_seg(s,32,38,50,38) add_seg(s,50,38,60,48) add_seg(s,60,48,60,76) add_seg(s,60,55,28,55) add_seg(s,28,55,14,62) add_seg(s,14,62,14,70) add_seg(s,14,70,28,76) add_seg(s,28,76,48,76) add_seg(s,48,76,60,68) return 74 } // a
+    if ch == 98  { add_seg(s,16,16,16,76) add_seg(s,16,46,30,38) add_seg(s,30,38,50,38) add_seg(s,50,38,62,48) add_seg(s,62,48,62,66) add_seg(s,62,66,50,76) add_seg(s,50,76,30,76) add_seg(s,30,76,16,68) return 76 } // b
+    if ch == 99  { add_seg(s,58,46,46,38) add_seg(s,46,38,28,38) add_seg(s,28,38,16,48) add_seg(s,16,48,16,66) add_seg(s,16,66,28,76) add_seg(s,28,76,46,76) add_seg(s,46,76,58,68) return 70 } // c
+    if ch == 100 { add_seg(s,60,16,60,76) add_seg(s,60,46,46,38) add_seg(s,46,38,26,38) add_seg(s,26,38,14,48) add_seg(s,14,48,14,66) add_seg(s,14,66,26,76) add_seg(s,26,76,46,76) add_seg(s,46,76,60,68) return 76 } // d
+    if ch == 101 { add_seg(s,16,56,60,56) add_seg(s,60,56,60,48) add_seg(s,60,48,48,38) add_seg(s,48,38,28,38) add_seg(s,28,38,16,48) add_seg(s,16,48,16,66) add_seg(s,16,66,28,76) add_seg(s,28,76,50,76) add_seg(s,50,76,58,70) return 74 } // e
+    if ch == 102 { add_seg(s,50,18,36,18) add_seg(s,36,18,28,26) add_seg(s,28,26,28,76) add_seg(s,14,38,48,38) return 56 } // f
+    if ch == 103 { add_seg(s,60,38,60,82) add_seg(s,60,82,48,94) add_seg(s,48,94,24,94) add_seg(s,24,94,16,88) add_seg(s,60,46,46,38) add_seg(s,46,38,26,38) add_seg(s,26,38,14,48) add_seg(s,14,48,14,64) add_seg(s,14,64,26,74) add_seg(s,26,74,46,74) add_seg(s,46,74,60,66) return 76 } // g
+    if ch == 104 { add_seg(s,16,16,16,76) add_seg(s,16,48,30,38) add_seg(s,30,38,48,38) add_seg(s,48,38,60,48) add_seg(s,60,48,60,76) return 74 } // h
+    if ch == 105 { add_seg(s,22,38,22,76) add_seg(s,22,22,22,24) return 44 } // i
+    if ch == 106 { add_seg(s,30,38,30,84) add_seg(s,30,84,20,94) add_seg(s,20,94,12,94) add_seg(s,30,22,30,24) return 46 } // j
+    if ch == 107 { add_seg(s,16,16,16,76) add_seg(s,58,38,16,60) add_seg(s,32,52,60,76) return 72 } // k
+    if ch == 108 { add_seg(s,22,16,22,76) return 44 } // l
+    if ch == 109 { add_seg(s,12,38,12,76) add_seg(s,12,46,24,38) add_seg(s,24,38,38,38) add_seg(s,38,38,46,46) add_seg(s,46,46,46,76) add_seg(s,46,46,58,38) add_seg(s,58,38,72,38) add_seg(s,72,38,80,46) add_seg(s,80,46,80,76) return 92 } // m
+    if ch == 110 { add_seg(s,16,38,16,76) add_seg(s,16,48,30,38) add_seg(s,30,38,48,38) add_seg(s,48,38,60,48) add_seg(s,60,48,60,76) return 74 } // n
+    if ch == 111 { add_seg(s,30,38,48,38) add_seg(s,48,38,62,48) add_seg(s,62,48,62,66) add_seg(s,62,66,48,76) add_seg(s,48,76,30,76) add_seg(s,30,76,16,66) add_seg(s,16,66,16,48) add_seg(s,16,48,30,38) return 76 } // o
+    if ch == 112 { add_seg(s,16,38,16,94) add_seg(s,16,46,30,38) add_seg(s,30,38,50,38) add_seg(s,50,38,62,48) add_seg(s,62,48,62,66) add_seg(s,62,66,50,76) add_seg(s,50,76,30,76) add_seg(s,30,76,16,68) return 76 } // p
+    if ch == 113 { add_seg(s,60,38,60,94) add_seg(s,60,46,46,38) add_seg(s,46,38,26,38) add_seg(s,26,38,14,48) add_seg(s,14,48,14,66) add_seg(s,14,66,26,76) add_seg(s,26,76,46,76) add_seg(s,46,76,60,68) return 76 } // q
+    if ch == 114 { add_seg(s,18,38,18,76) add_seg(s,18,50,30,38) add_seg(s,30,38,48,38) return 56 } // r
+    if ch == 115 { add_seg(s,56,44,44,38) add_seg(s,44,38,26,38) add_seg(s,26,38,16,45) add_seg(s,16,45,16,52) add_seg(s,16,52,28,56) add_seg(s,28,56,48,59) add_seg(s,48,59,58,65) add_seg(s,58,65,58,71) add_seg(s,58,71,44,76) add_seg(s,44,76,24,76) add_seg(s,24,76,14,70) return 70 } // s
+    if ch == 116 { add_seg(s,28,22,28,68) add_seg(s,28,68,36,76) add_seg(s,36,76,48,76) add_seg(s,14,38,46,38) return 56 } // t
+    if ch == 117 { add_seg(s,16,38,16,66) add_seg(s,16,66,28,76) add_seg(s,28,76,46,76) add_seg(s,46,76,60,66) add_seg(s,60,38,60,76) return 74 } // u
+    if ch == 118 { add_seg(s,12,38,38,76) add_seg(s,38,76,64,38) return 74 } // v
+    if ch == 119 { add_seg(s,10,38,24,76) add_seg(s,24,76,42,46) add_seg(s,42,46,60,76) add_seg(s,60,76,74,38) return 86 } // w
+    if ch == 120 { add_seg(s,14,38,58,76) add_seg(s,58,38,14,76) return 72 } // x
+    if ch == 121 { add_seg(s,14,38,38,74) add_seg(s,62,38,28,94) return 74 } // y
+    if ch == 122 { add_seg(s,14,38,58,38) add_seg(s,58,38,14,76) add_seg(s,14,76,58,76) return 70 } // z
+
+    // Digits 0-9
+    if ch == 48 { add_seg(s,32,18,50,18) add_seg(s,50,18,64,32) add_seg(s,64,32,64,62) add_seg(s,64,62,50,76) add_seg(s,50,76,32,76) add_seg(s,32,76,18,62) add_seg(s,18,62,18,32) add_seg(s,18,32,32,18) return 80 } // 0
+    if ch == 49 { add_seg(s,22,30,42,18) add_seg(s,42,18,42,76) add_seg(s,20,76,62,76) return 74 } // 1
+    if ch == 50 { add_seg(s,16,30,28,18) add_seg(s,28,18,52,18) add_seg(s,52,18,64,30) add_seg(s,64,30,64,40) add_seg(s,64,40,16,76) add_seg(s,16,76,66,76) return 78 } // 2
+    if ch == 51 { add_seg(s,18,24,32,18) add_seg(s,32,18,52,18) add_seg(s,52,18,64,28) add_seg(s,64,28,64,38) add_seg(s,64,38,48,46) add_seg(s,36,46,52,46) add_seg(s,52,46,66,56) add_seg(s,66,56,66,66) add_seg(s,66,66,52,76) add_seg(s,52,76,28,76) add_seg(s,28,76,16,68) return 78 } // 3
+    if ch == 52 { add_seg(s,54,76,54,18) add_seg(s,54,18,14,56) add_seg(s,14,56,68,56) return 78 } // 4
+    if ch == 53 { add_seg(s,62,18,20,18) add_seg(s,20,18,18,46) add_seg(s,18,46,50,46) add_seg(s,50,46,64,56) add_seg(s,64,56,64,66) add_seg(s,64,66,50,76) add_seg(s,50,76,26,76) add_seg(s,26,76,16,68) return 78 } // 5
+    if ch == 54 { add_seg(s,58,24,44,18) add_seg(s,44,18,28,18) add_seg(s,28,18,16,34) add_seg(s,16,34,16,64) add_seg(s,16,64,28,76) add_seg(s,28,76,50,76) add_seg(s,50,76,64,64) add_seg(s,64,64,64,54) add_seg(s,64,54,50,44) add_seg(s,50,44,28,44) add_seg(s,28,44,16,54) return 78 } // 6
+    if ch == 55 { add_seg(s,14,18,66,18) add_seg(s,66,18,32,76) return 78 } // 7
+    if ch == 56 { add_seg(s,28,18,52,18) add_seg(s,52,18,62,28) add_seg(s,62,28,62,38) add_seg(s,62,38,50,46) add_seg(s,50,46,30,46) add_seg(s,30,46,18,38) add_seg(s,18,38,18,28) add_seg(s,18,28,28,18) add_seg(s,30,46,16,56) add_seg(s,16,56,16,66) add_seg(s,16,66,28,76) add_seg(s,28,76,52,76) add_seg(s,52,76,64,66) add_seg(s,64,66,64,56) add_seg(s,64,56,50,46) return 78 } // 8
+    if ch == 57 { add_seg(s,20,70,34,76) add_seg(s,34,76,50,76) add_seg(s,50,76,64,60) add_seg(s,64,60,64,30) add_seg(s,64,30,50,18) add_seg(s,50,18,28,18) add_seg(s,28,18,16,30) add_seg(s,16,30,16,42) add_seg(s,16,42,28,52) add_seg(s,28,52,50,52) add_seg(s,50,52,64,42) return 78 } // 9
+
+    // Punctuation & URL symbols
+    if ch == 46  { add_seg(s,20,74,20,76) return 40 } // .
+    if ch == 44  { add_seg(s,22,72,16,86) return 40 } // ,
+    if ch == 58  { add_seg(s,20,42,20,44) add_seg(s,20,74,20,76) return 40 } // :
+    if ch == 59  { add_seg(s,20,42,20,44) add_seg(s,22,72,16,86) return 40 } // ;
+    if ch == 47  { add_seg(s,48,18,14,78) return 60 } // /
+    if ch == 45  { add_seg(s,14,54,48,54) return 60 } // -
+    if ch == 95  { add_seg(s,10,82,62,82) return 72 } // _
+    if ch == 60  { add_seg(s,54,26,16,48) add_seg(s,16,48,54,70) return 70 } // <
+    if ch == 62  { add_seg(s,16,26,54,48) add_seg(s,54,48,16,70) return 70 } // >
+    if ch == 40  { add_seg(s,38,16,22,34) add_seg(s,22,34,22,64) add_seg(s,22,64,38,82) return 52 } // (
+    if ch == 41  { add_seg(s,16,16,32,34) add_seg(s,32,34,32,64) add_seg(s,32,64,16,82) return 52 } // )
+    if ch == 91  { add_seg(s,36,16,20,16) add_seg(s,20,16,20,82) add_seg(s,20,82,36,82) return 50 } // [
+    if ch == 93  { add_seg(s,16,16,32,16) add_seg(s,32,16,32,82) add_seg(s,32,82,16,82) return 50 } // ]
+    if ch == 33  { add_seg(s,22,18,22,58) add_seg(s,22,74,22,76) return 44 } // !
+    if ch == 63  { add_seg(s,18,28,32,18) add_seg(s,32,18,50,18) add_seg(s,50,18,60,28) add_seg(s,60,28,60,38) add_seg(s,60,38,38,50) add_seg(s,38,50,38,58) add_seg(s,38,74,38,76) return 74 } // ?
+    if ch == 61  { add_seg(s,14,42,58,42) add_seg(s,14,60,58,60) return 72 } // =
+    if ch == 43  { add_seg(s,14,50,58,50) add_seg(s,36,28,36,72) return 72 } // +
+    if ch == 39  { add_seg(s,20,18,20,34) return 38 } // '
+    if ch == 34  { add_seg(s,16,18,16,34) add_seg(s,34,18,34,34) return 50 } // "
+    if ch == 124 { add_seg(s,22,14,22,86) return 44 } // |
+    if ch == 38  { add_seg(s,56,76,20,34) add_seg(s,20,34,28,20) add_seg(s,28,20,44,20) add_seg(s,44,20,50,30) add_seg(s,50,30,18,56) add_seg(s,18,56,28,76) add_seg(s,28,76,56,64) return 74 } // &
+    if ch == 37  { add_seg(s,60,20,18,76) add_seg(s,22,26,22,28) add_seg(s,56,68,56,70) return 78 } // %
+    if ch == 35  { add_seg(s,26,20,20,76) add_seg(s,54,20,48,76) add_seg(s,12,38,64,38) add_seg(s,10,58,62,58) return 76 } // #
+    if ch == 64  { add_seg(s,58,58,46,64) add_seg(s,46,64,32,64) add_seg(s,32,64,26,52) add_seg(s,26,52,32,40) add_seg(s,32,40,48,40) add_seg(s,48,40,56,52) add_seg(s,56,52,66,52) add_seg(s,66,52,66,30) add_seg(s,66,30,50,18) add_seg(s,50,18,28,18) add_seg(s,28,18,14,34) add_seg(s,14,34,14,64) add_seg(s,14,64,30,76) add_seg(s,30,76,56,76) return 82 } // @
+    return 44
+}
+
+// Rasterize all 95 ASCII glyphs at runtime into a 16-level anti-aliased SDF atlas!
+// Body atlas: cell 12x18 (stroke radius r_in=48, r_out=104 in 0..1000 space)
+// Heading atlas: cell 18x26 (stroke radius r_in=58, r_out=112 in 0..1000 space)
+fn punk_font_build(body_atlas: &mut VecI64, body_w: &mut VecI64, head_atlas: &mut VecI64, head_w: &mut VecI64) -> void {
+    let mut segs = vec_new()
+    // 1. Body 12x18
+    for ch in 32..127 {
+        let adv100 = glyph_strokes(ch, &mut segs)
+        let mut adv = (adv100 * 11 + 50) / 100
+        if adv < 4 { adv = 4 }
+        if adv > 12 { adv = 12 }
+        vec_push(body_w, adv)
+        let nseg = vec_len(&segs) / 4
+        for r in 0..18 {
+            let py = (r * 1000 + 500) / 18
+            for c in 0..12 {
+                let px = (c * 1000 + 500) / 12
+                let mut best = 99999999
+                let mut k = 0
+                while k < nseg {
+                    let d2 = dist2_seg(px, py, segs[k * 4], segs[k * 4 + 1], segs[k * 4 + 2], segs[k * 4 + 3])
+                    if d2 < best { best = d2 }
+                    k += 1
+                }
+                // Crisp razor-sharp SDF anti-aliasing (r_in=28 -> d2=784, r_out=68 -> d2=4624)
+                let mut a = 0
+                if best <= 784 { a = 15 }
+                else if best < 4624 {
+                    a = ((4624 - best) * 15) / (4624 - 784)
+                }
+                vec_push(body_atlas, a)
+            }
+        }
+    }
+    // 2. Heading 18x26 (crisp bold titles)
+    for ch in 32..127 {
+        let adv100 = glyph_strokes(ch, &mut segs)
+        let mut adv = (adv100 * 17 + 50) / 100
+        if adv < 6 { adv = 6 }
+        if adv > 18 { adv = 18 }
+        vec_push(head_w, adv)
+        let nseg = vec_len(&segs) / 4
+        for r in 0..26 {
+            let py = (r * 1000 + 500) / 26
+            for c in 0..18 {
+                let px = (c * 1000 + 500) / 18
+                let mut best = 99999999
+                let mut k = 0
+                while k < nseg {
+                    let d2 = dist2_seg(px, py, segs[k * 4], segs[k * 4 + 1], segs[k * 4 + 2], segs[k * 4 + 3])
+                    if d2 < best { best = d2 }
+                    k += 1
+                }
+                let mut a = 0
+                if best <= 1296 { a = 15 }
+                else if best < 6084 {
+                    a = ((6084 - best) * 15) / (6084 - 1296)
+                }
+                vec_push(head_atlas, a)
+            }
+        }
+    }
+}
+
+fn char_adv(widths: &VecI64, ch: i64) -> i64 {
+    if ch < 32 || ch > 126 { return 0 }
+    return widths[ch - 32]
+}
+
+fn measure_range(widths: &VecI64, s: &VecI64, start: i64, count: i64, bold: i64) -> i64 {
+    let mut w = 0
+    for i in 0..count {
+        w += char_adv(widths, s[start + i])
+        if bold == 1 { w += 1 }
+    }
+    return w
+}
+
+fn draw_char_aa(fb: &mut VecI64, fb_w: i64, fb_h: i64, atlas: &VecI64, widths: &VecI64, cw: i64, ch_h: i64, x: i64, y: i64, ch: i64, col: i64, clip_y0: i64, clip_y1: i64) -> i64 {
+    if ch < 32 || ch > 126 { return 0 }
+    let adv = widths[ch - 32]
+    if ch == 32 { return adv }
+    if x < -cw || x >= fb_w || y + ch_h <= clip_y0 || y >= clip_y1 { return adv }
+    let gbase = (ch - 32) * (cw * ch_h)
+    for r in 0..ch_h {
+        let py = y + r
+        if py >= clip_y0 && py < clip_y1 && py >= 0 && py < fb_h {
+            let fbase = py * fb_w + x
+            let abase = gbase + r * cw
+            for c in 0..cw {
+                let a = atlas[abase + c]
+                if a > 0 {
+                    let px = x + c
+                    if px >= 0 && px < fb_w {
+                        fb[fbase + c] = blend16(fb[fbase + c], col, a)
+                    }
+                }
+            }
+        }
+    }
+    return adv
+}
+
+fn draw_str_aa(fb: &mut VecI64, fb_w: i64, fb_h: i64, atlas: &VecI64, widths: &VecI64, cw: i64, ch_h: i64, x: i64, y: i64, s: &VecI64, bold: i64, col: i64) -> i64 {
+    let mut cx = x
+    let n = vec_len(s)
+    for i in 0..n {
+        let a = draw_char_aa(fb, fb_w, fb_h, atlas, widths, cw, ch_h, cx, y, s[i], col, 0, fb_h)
+        if bold == 1 {
+            let _a2 = draw_char_aa(fb, fb_w, fb_h, atlas, widths, cw, ch_h, cx + 1, y, s[i], col, 0, fb_h)
+            cx += a + 1
+        } else {
+            cx += a
+        }
+    }
+    return cx - x
+}
+
+fn draw_range_aa(fb: &mut VecI64, fb_w: i64, fb_h: i64, atlas: &VecI64, widths: &VecI64, cw: i64, ch_h: i64, x: i64, y: i64, s: &VecI64, start: i64, count: i64, bold: i64, col: i64, clip_y0: i64, clip_y1: i64) -> i64 {
+    let mut cx = x
+    for i in 0..count {
+        let ch = s[start + i]
+        let a = draw_char_aa(fb, fb_w, fb_h, atlas, widths, cw, ch_h, cx, y, ch, col, clip_y0, clip_y1)
+        if bold == 1 {
+            let _a2 = draw_char_aa(fb, fb_w, fb_h, atlas, widths, cw, ch_h, cx + 1, y, ch, col, clip_y0, clip_y1)
+            cx += a + 1
+        } else {
+            cx += a
+        }
+    }
+    return cx - x
+}

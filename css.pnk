@@ -1,0 +1,216 @@
+// ============================================================================
+// browser/css.pnk — 100% Native CSS Parser & Style Engine in punk
+// Parses <style> blocks and inline style="..." attributes:
+// - color, background / background-color (#rgb, #rrggbb, rgb(), named colors)
+// - text-align (left / center / right), display: none, font-weight: bold
+// - padding, border-color, body background
+// ============================================================================
+
+fn css_lower(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+
+fn hex_val(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return -1
+}
+
+// Parse CSS color value (#rgb, #rrggbb, rgb(r,g,b), or common named colors) -> 0xRRGGBB or -1
+fn css_parse_color(buf: &VecI64, start: i64, end: i64) -> i64 {
+    let mut i = start
+    while i < end && (buf[i] == 32 || buf[i] == 9 || buf[i] == 10 || buf[i] == 13) { i += 1 }
+    if i >= end { return -1 }
+
+    // #rgb or #rrggbb
+    if buf[i] == 35 {
+        let mut hlen = 0
+        while i + 1 + hlen < end && hex_val(buf[i + 1 + hlen]) >= 0 { hlen += 1 }
+        if hlen == 6 {
+            let r = (hex_val(buf[i + 1]) << 4) | hex_val(buf[i + 2])
+            let g = (hex_val(buf[i + 3]) << 4) | hex_val(buf[i + 4])
+            let b = (hex_val(buf[i + 5]) << 4) | hex_val(buf[i + 6])
+            return (r << 16) | (g << 8) | b
+        }
+        if hlen == 3 {
+            let r = hex_val(buf[i + 1]) * 17
+            let g = hex_val(buf[i + 2]) * 17
+            let b = hex_val(buf[i + 3]) * 17
+            return (r << 16) | (g << 8) | b
+        }
+        return -1
+    }
+
+    // rgb(r, g, b)
+    if i + 4 < end && css_lower(buf[i]) == 114 && css_lower(buf[i + 1]) == 103 && css_lower(buf[i + 2]) == 98 {
+        let mut k = i + 3
+        while k < end && buf[k] != 40 { k += 1 }
+        if k < end { k += 1 }
+        let mut nums = vec_filled(3, 0)
+        let mut ni = 0
+        while k < end && ni < 3 && buf[k] != 41 {
+            while k < end && (buf[k] < 48 || buf[k] > 57) && buf[k] != 41 { k += 1 }
+            let mut v = 0
+            while k < end && buf[k] >= 48 && buf[k] <= 57 {
+                v = v * 10 + (buf[k] - 48)
+                k += 1
+            }
+            if v > 255 { v = 255 }
+            nums[ni] = v
+            ni += 1
+        }
+        if ni == 3 { return (nums[0] << 16) | (nums[1] << 8) | nums[2] }
+        return -1
+    }
+
+    // Common named CSS colors
+    let c0 = css_lower(buf[i])
+    let mut c1 = 0
+    let mut c2 = 0
+    if i + 1 < end { c1 = css_lower(buf[i + 1]) }
+    if i + 2 < end { c2 = css_lower(buf[i + 2]) }
+    if c0 == 119 && c1 == 104 && c2 == 105 { return 16777215 } // white
+    if c0 == 98  && c1 == 108 && c2 == 97  { return 0 }        // black
+    if c0 == 114 && c1 == 101 && c2 == 100 { return 14423100 } // red
+    if c0 == 98  && c1 == 108 && c2 == 117 { return 2450411 }  // blue
+    if c0 == 103 && c1 == 114 && c2 == 101 { return 1482042 }  // green
+    if c0 == 103 && c1 == 114 && c2 == 97  { return 6582411 }  // gray
+    if c0 == 111 && c1 == 114 && c2 == 97  { return 16345366 } // orange
+    if c0 == 110 && c1 == 97  && c2 == 118 { return 128 }      // navy
+    return -1
+}
+
+// Parse a CSS declaration block "prop: val; prop2: val2;" into out_props[0..5]:
+// [0]=color (-1=unset), [1]=bg (-1=unset), [2]=align (-1=unset, 0=left, 1=center, 2=right),
+// [3]=display_none (0/1), [4]=bold (-1/0/1), [5]=border_col (-1=unset)
+fn css_parse_decls(buf: &VecI64, start: i64, end: i64, out_props: &mut VecI64) -> void {
+    let mut p = start
+    while p < end {
+        while p < end && (buf[p] == 32 || buf[p] == 9 || buf[p] == 10 || buf[p] == 13 || buf[p] == 59) { p += 1 }
+        if p >= end { break }
+        let ps = p
+        while p < end && buf[p] != 58 && buf[p] != 59 { p += 1 }
+        if p >= end || buf[p] != 58 { p += 1  continue }
+        let pe = p
+        p += 1
+        let vs = p
+        while p < end && buf[p] != 59 { p += 1 }
+        let ve = p
+        if p < end { p += 1 }
+
+        // Trim prop name
+        let mut a = ps
+        let mut b = pe
+        while b > a && (buf[b - 1] == 32 || buf[b - 1] == 9) { b -= 1 }
+        let plen = b - a
+        if plen < 4 { continue }
+
+        let p0 = css_lower(buf[a])
+        let p1 = css_lower(buf[a + 1])
+        let p2 = css_lower(buf[a + 2])
+        let p3 = css_lower(buf[a + 3])
+
+        // Trim value start
+        let mut va = vs
+        while va < ve && (buf[va] == 32 || buf[va] == 9 || buf[va] == 10 || buf[va] == 13) { va += 1 }
+
+        if plen == 5 && p0 == 99 && p1 == 111 && p2 == 108 && p3 == 111 {
+            // color
+            let col = css_parse_color(buf, va, ve)
+            if col >= 0 { out_props[0] = col }
+        } else if p0 == 98 && p1 == 97 && p2 == 99 && p3 == 107 {
+            // background / background-color
+            let col = css_parse_color(buf, va, ve)
+            if col >= 0 { out_props[1] = col }
+        } else if plen >= 10 && p0 == 116 && p1 == 101 && p2 == 120 && p3 == 116 {
+            // text-align
+            if va < ve {
+                let v0 = css_lower(buf[va])
+                if v0 == 99 { out_props[2] = 1 }      // center
+                else if v0 == 114 { out_props[2] = 2 } // right
+                else if v0 == 108 { out_props[2] = 0 } // left
+            }
+        } else if plen == 7 && p0 == 100 && p1 == 105 && p2 == 115 && p3 == 112 {
+            // display: none
+            if va + 3 < ve && css_lower(buf[va]) == 110 && css_lower(buf[va + 1]) == 111 && css_lower(buf[va + 2]) == 110 {
+                out_props[3] = 1
+            }
+        } else if plen == 11 && p0 == 102 && p1 == 111 && p2 == 110 && p3 == 116 {
+            // font-weight: bold / 700 / 600
+            if va < ve {
+                let v0 = css_lower(buf[va])
+                if v0 == 98 || v0 == 54 || v0 == 55 || v0 == 56 { out_props[4] = 1 }
+            }
+        } else if p0 == 98 && p1 == 111 && p2 == 114 && p3 == 100 {
+            // border / border-color (scan tokens for a color)
+            let mut k = va
+            while k < ve {
+                if buf[k] == 35 {
+                    let col = css_parse_color(buf, k, ve)
+                    if col >= 0 { out_props[5] = col  break }
+                }
+                k += 1
+            }
+        }
+    }
+}
+
+// Parse a <style>...</style> sheet into simple selector rules:
+// Sheet globals out_sheet[0..5]: [0]=body_bg, [1]=body_fg, [2]=link_fg, [3]=body_align, [4]=h1_fg, [5]=unused
+fn css_parse_sheet(raw: &VecI64, start: i64, end: i64, out_sheet: &mut VecI64) -> void {
+    let mut p = start
+    let mut props = vec_filled(6, -1)
+    while p < end {
+        // Skip whitespace & /* comments */
+        while p < end && (raw[p] == 32 || raw[p] == 9 || raw[p] == 10 || raw[p] == 13) { p += 1 }
+        if p + 1 < end && raw[p] == 47 && raw[p + 1] == 42 {
+            p += 2
+            while p + 1 < end && !(raw[p] == 42 && raw[p + 1] == 47) { p += 1 }
+            p += 2
+            continue
+        }
+        let ss = p
+        while p < end && raw[p] != 123 && raw[p] != 125 { p += 1 }
+        if p >= end || raw[p] != 123 { p += 1  continue }
+        let se = p
+        p += 1
+        let ds = p
+        let mut depth = 1
+        while p < end && depth > 0 {
+            if raw[p] == 123 { depth += 1 }
+            else if raw[p] == 125 { depth -= 1 }
+            p += 1
+        }
+        let de = p - 1
+
+        // Trim selector
+        let mut sa = ss
+        let mut sb = se
+        while sa < sb && (raw[sa] == 32 || raw[sa] == 9 || raw[sa] == 10 || raw[sa] == 13) { sa += 1 }
+        while sb > sa && (raw[sb - 1] == 32 || raw[sb - 1] == 9 || raw[sb - 1] == 10 || raw[sb - 1] == 13) { sb -= 1 }
+        let slen = sb - sa
+
+        // Check if selector targets body, html, a, or h1
+        let mut is_body = 0
+        let mut is_link = 0
+        let mut is_h1 = 0
+        if slen == 4 && css_lower(raw[sa]) == 98 && css_lower(raw[sa + 1]) == 111 && css_lower(raw[sa + 2]) == 100 && css_lower(raw[sa + 3]) == 121 { is_body = 1 }
+        if slen == 1 && css_lower(raw[sa]) == 97 { is_link = 1 }
+        if slen == 2 && css_lower(raw[sa]) == 104 && raw[sa + 1] == 49 { is_h1 = 1 }
+
+        if is_body == 1 || is_link == 1 || is_h1 == 1 {
+            for k in 0..6 { props[k] = -1 }
+            props[3] = 0
+            css_parse_decls(raw, ds, de, &mut props)
+            if is_body == 1 {
+                if props[1] >= 0 { out_sheet[0] = props[1] }
+                if props[0] >= 0 { out_sheet[1] = props[0] }
+                if props[2] >= 0 { out_sheet[3] = props[2] }
+            }
+            if is_link == 1 && props[0] >= 0 { out_sheet[2] = props[0] }
+            if is_h1 == 1 && props[0] >= 0 { out_sheet[4] = props[0] }
+        }
+    }
+}

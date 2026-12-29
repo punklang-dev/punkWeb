@@ -1,0 +1,1425 @@
+// ============================================================================
+// browser/punkweb.pnk — punkWeb 0.6 (100.0% NATIVE PUNK WEB BROWSER)
+// - ZERO curl, ZERO OpenSSL, ZERO FreeType, ZERO libX11, ZERO libc!
+// - punkSans: 100% native vector SDF anti-aliased proportional font (2 sizes)
+// - Native DNS (RFC 1035) + HTTP/1.1 + TLS 1.3 (X25519 + ChaCha20-Poly1305)
+// - Dynamic full-screen window resize (ConfigureNotify + x11_blit_wh)
+// - True inline word-wrap layout, clickable <a href> links, Light/Dark mode
+// - 0.0% CPU idle (blocking X11 event loop)
+// Usage: ./punk browser/punkweb.pnk /tmp/punkweb && /tmp/punkweb "$XAUTHORITY"
+// ============================================================================
+
+import "font.pnk"
+import "net.pnk"
+import "png.pnk"
+import "css.pnk"
+
+fn rgb(r: i64, g: i64, b: i64) -> i64 {
+    return ((r & 255) << 16) | ((g & 255) << 8) | (b & 255)
+}
+
+fn w_u16(fd: i64, v: i64) -> void {
+    sys_write_byte(fd, v & 255)
+    sys_write_byte(fd, (v >> 8) & 255)
+}
+
+fn w_u32(fd: i64, v: i64) -> void {
+    sys_write_byte(fd, v & 255)
+    sys_write_byte(fd, (v >> 8) & 255)
+    sys_write_byte(fd, (v >> 16) & 255)
+    sys_write_byte(fd, (v >> 24) & 255)
+}
+
+fn r_u16_le(v: &VecI64, off: i64) -> i64 {
+    return vec_get(v, off) | (vec_get(v, off + 1) << 8)
+}
+
+fn r_u32_le(v: &VecI64, off: i64) -> i64 {
+    return vec_get(v, off) | (vec_get(v, off + 1) << 8) | (vec_get(v, off + 2) << 16) | (vec_get(v, off + 3) << 24)
+}
+
+fn r_u16_be(v: &VecI64, off: i64) -> i64 {
+    return (vec_get(v, off) << 8) | vec_get(v, off + 1)
+}
+
+fn x_copy_area(fd: i64, src: i64, dst: i64, gc: i64, w: i64, h: i64) -> void {
+    sys_write_byte(fd, 62)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 7)
+    w_u32(fd, src)
+    w_u32(fd, dst)
+    w_u32(fd, gc)
+    w_u16(fd, 0)
+    w_u16(fd, 0)
+    w_u16(fd, 0)
+    w_u16(fd, 0)
+    w_u16(fd, w)
+    w_u16(fd, h)
+}
+
+fn x_free_pixmap(fd: i64, pix: i64) -> void {
+    sys_write_byte(fd, 54)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 2)
+    w_u32(fd, pix)
+}
+
+fn x_create_pixmap(fd: i64, depth: i64, pix: i64, win: i64, w: i64, h: i64) -> void {
+    sys_write_byte(fd, 53)
+    sys_write_byte(fd, depth)
+    w_u16(fd, 4)
+    w_u32(fd, pix)
+    w_u32(fd, win)
+    w_u16(fd, w)
+    w_u16(fd, h)
+}
+
+// Dynamic-resolution RAM framebuffer primitives
+fn fb_rect(fb: &mut VecI64, fb_w: i64, fb_h: i64, x: i64, y: i64, rw: i64, rh: i64, col: i64) -> void {
+    let mut x0 = x
+    let mut y0 = y
+    let mut x1 = x + rw
+    let mut y1 = y + rh
+    if x0 < 0 { x0 = 0 }
+    if y0 < 0 { y0 = 0 }
+    if x1 > fb_w { x1 = fb_w }
+    if y1 > fb_h { y1 = fb_h }
+    if x0 >= x1 || y0 >= y1 { return }
+    let mut py = y0
+    while py < y1 {
+        let base = py * fb_w
+        let mut px = x0
+        while px < x1 {
+            fb[base + px] = col
+            px += 1
+        }
+        py += 1
+    }
+}
+
+fn fb_rrect(fb: &mut VecI64, fb_w: i64, fb_h: i64, x: i64, y: i64, rw: i64, rh: i64, col: i64) -> void {
+    if rw < 6 || rh < 6 { fb_rect(fb, fb_w, fb_h, x, y, rw, rh, col)  return }
+    fb_rect(fb, fb_w, fb_h, x + 2, y, rw - 4, 1, col)
+    fb_rect(fb, fb_w, fb_h, x + 1, y + 1, rw - 2, 1, col)
+    fb_rect(fb, fb_w, fb_h, x, y + 2, rw, rh - 4, col)
+    fb_rect(fb, fb_w, fb_h, x + 1, y + rh - 2, rw - 2, 1, col)
+    fb_rect(fb, fb_w, fb_h, x + 2, y + rh - 1, rw - 4, 1, col)
+}
+
+fn fb_border(fb: &mut VecI64, fb_w: i64, fb_h: i64, x: i64, y: i64, rw: i64, rh: i64, col: i64) -> void {
+    fb_rect(fb, fb_w, fb_h, x + 2, y, rw - 4, 1, col)
+    fb_rect(fb, fb_w, fb_h, x + 2, y + rh - 1, rw - 4, 1, col)
+    fb_rect(fb, fb_w, fb_h, x, y + 2, 1, rh - 4, col)
+    fb_rect(fb, fb_w, fb_h, x + rw - 1, y + 2, 1, rh - 4, col)
+}
+
+fn blend256(bg: i64, fg: i64, a: i64) -> i64 {
+    if a >= 250 { return fg }
+    if a <= 4 { return bg }
+    let inv = 255 - a
+    let r = (((bg >> 16) & 255) * inv + ((fg >> 16) & 255) * a) / 255
+    let g = (((bg >> 8) & 255) * inv + ((fg >> 8) & 255) * a) / 255
+    let b = ((bg & 255) * inv + (fg & 255) * a) / 255
+    return (r << 16) | (g << 8) | b
+}
+
+fn fb_blit_argb(fb: &mut VecI64, fb_w: i64, fb_h: i64, dx: i64, dy: i64, dw: i64, dh: i64, pix: &VecI64, pstart: i64, sw: i64, sh: i64, clip_y0: i64, clip_y1: i64) -> void {
+    if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 { return }
+    let mut y = 0
+    while y < dh {
+        let py = dy + y
+        if py >= clip_y0 && py < clip_y1 && py >= 0 && py < fb_h {
+            let sy = (y * sh) / dh
+            let srow = pstart + sy * sw
+            let drow = py * fb_w
+            let mut x = 0
+            while x < dw {
+                let px = dx + x
+                if px >= 0 && px < fb_w {
+                    let sx = (x * sw) / dw
+                    let argb = pix[srow + sx]
+                    let a = (argb >> 24) & 255
+                    if a > 4 {
+                        fb[drow + px] = blend256(fb[drow + px], argb & 16777215, a)
+                    }
+                }
+                x += 1
+            }
+        }
+        y += 1
+    }
+}
+
+fn draw_num_aa(fb: &mut VecI64, fb_w: i64, fb_h: i64, atlas: &VecI64, widths: &VecI64, x: i64, y: i64, v: i64, col: i64) -> i64 {
+    let mut n = v
+    if n < 0 { n = 0 }
+    let mut digs = vec_new()
+    if n == 0 {
+        vec_push(&mut digs, 48)
+    } else {
+        while n > 0 {
+            vec_push(&mut digs, 48 + (n % 10))
+            n = n / 10
+        }
+    }
+    let m = vec_len(&digs)
+    let mut cx = x
+    for i in 0..m {
+        cx += draw_char_aa(fb, fb_w, fb_h, atlas, widths, 12, 18, cx, y, digs[m - 1 - i], col, 0, fb_h)
+    }
+    return cx - x
+}
+
+// ============================================================================
+// SMART HTML PARSER: CLEAN ARTICLE EXTRACTION + INLINE WORDS + CLICKABLE LINKS
+// ============================================================================
+fn to_lower(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+
+fn tag_is2(raw: &VecI64, pos: i64, a: i64, b: i64) -> i64 {
+    if pos + 1 >= vec_len(raw) { return 0 }
+    if to_lower(raw[pos]) == a && to_lower(raw[pos + 1]) == b { return 1 }
+    return 0
+}
+
+fn tag_is3(raw: &VecI64, pos: i64, a: i64, b: i64, c: i64) -> i64 {
+    if pos + 2 >= vec_len(raw) { return 0 }
+    if to_lower(raw[pos]) == a && to_lower(raw[pos + 1]) == b && to_lower(raw[pos + 2]) == c { return 1 }
+    return 0
+}
+
+fn tag_is4(raw: &VecI64, pos: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
+    if pos + 3 >= vec_len(raw) { return 0 }
+    if to_lower(raw[pos]) == a && to_lower(raw[pos + 1]) == b &&
+       to_lower(raw[pos + 2]) == c && to_lower(raw[pos + 3]) == d { return 1 }
+    return 0
+}
+
+fn tag_is5(raw: &VecI64, pos: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+    if pos + 4 >= vec_len(raw) { return 0 }
+    if to_lower(raw[pos]) == a && to_lower(raw[pos + 1]) == b && to_lower(raw[pos + 2]) == c &&
+       to_lower(raw[pos + 3]) == d && to_lower(raw[pos + 4]) == e { return 1 }
+    return 0
+}
+
+fn tag_is6(raw: &VecI64, pos: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if pos + 5 >= vec_len(raw) { return 0 }
+    if to_lower(raw[pos]) == a && to_lower(raw[pos + 1]) == b && to_lower(raw[pos + 2]) == c &&
+       to_lower(raw[pos + 3]) == d && to_lower(raw[pos + 4]) == e && to_lower(raw[pos + 5]) == f { return 1 }
+    return 0
+}
+
+fn find_substr(raw: &VecI64, pat: &VecI64) -> i64 {
+    let n = vec_len(raw)
+    let m = vec_len(pat)
+    let mut i = 0
+    while i + m <= n {
+        let mut ok = 1
+        let mut j = 0
+        while j < m {
+            if raw[i + j] != pat[j] { ok = 0  break }
+            j += 1
+        }
+        if ok == 1 { return i }
+        i += 1
+    }
+    return -1
+}
+
+// Find cleanest article start: Wikipedia's mw-content-text, else <article, else <main, else 0
+fn find_article_start(raw: &VecI64) -> i64 {
+    let wp = bytes("id=\"mw-content-text\"")
+    let p0 = find_substr(raw, &wp)
+    if p0 >= 0 {
+        let mut k = p0
+        while k < vec_len(raw) && raw[k] != 62 { k += 1 }
+        if k < vec_len(raw) { return k + 1 }
+    }
+    let n = vec_len(raw)
+    let mut i = 0
+    while i + 8 < n {
+        if raw[i] == 60 {
+            let tp = i + 1
+            if tag_is6(raw, tp, 97, 114, 116, 105, 99, 108) == 1 && raw[tp + 6] == 101 { return i }
+            if tag_is4(raw, tp, 109, 97, 105, 110) == 1 && (raw[tp + 4] == 32 || raw[tp + 4] == 62) { return i }
+        }
+        i += 1
+    }
+    return 0
+}
+
+fn extract_title_fast(raw: &VecI64, page_title: &mut VecI64) -> void {
+    vec_clear(page_title)
+    let n = vec_len(raw)
+    let mut i = 0
+    while i + 7 < n {
+        if raw[i] == 60 && tag_is5(raw, i + 1, 116, 105, 116, 108, 101) == 1 {
+            while i < n && raw[i] != 62 { i += 1 }
+            if i < n { i += 1 }
+            while i < n && raw[i] != 60 && vec_len(page_title) < 52 {
+                let c = raw[i]
+                if c >= 32 && c <= 126 { vec_push(page_title, c) }
+                i += 1
+            }
+            return
+        }
+        i += 1
+    }
+}
+
+fn extract_href(raw: &VecI64, tag_start: i64, tag_end: i64, link_chars: &mut VecI64, link_starts: &mut VecI64, link_lens: &mut VecI64) -> i64 {
+    if vec_len(link_starts) >= 600 { return -1 }
+    let mut k = tag_start
+    while k + 5 < tag_end {
+        if tag_is4(raw, k, 104, 114, 101, 102) == 1 && raw[k + 4] == 61 {
+            let mut p = k + 5
+            let mut q = 0
+            if p < tag_end && (raw[p] == 34 || raw[p] == 39) { q = raw[p]  p += 1 }
+            if p < tag_end && raw[p] == 35 { return -1 }
+            if tag_is4(raw, p, 106, 97, 118, 97) == 1 { return -1 }
+            let st = vec_len(link_chars)
+            let mut ln = 0
+            while p < tag_end && ln < 180 {
+                let c = raw[p]
+                if q != 0 && c == q { break }
+                if q == 0 && (c == 32 || c == 62) { break }
+                vec_push(link_chars, c)
+                ln += 1
+                p += 1
+            }
+            if ln > 0 {
+                let lid = vec_len(link_starts)
+                vec_push(link_starts, st)
+                vec_push(link_lens, ln)
+                return lid
+            }
+            return -1
+        }
+        k += 1
+    }
+    return -1
+}
+
+// Extract attribute value (e.g. src="..." or action="..." or type="...") inside a tag
+fn extract_attr(raw: &VecI64, tag_start: i64, tag_end: i64, attr: &VecI64, out: &mut VecI64) -> i64 {
+    vec_clear(out)
+    let alen = vec_len(attr)
+    let mut k = tag_start
+    while k + alen + 1 < tag_end {
+        let mut ok = 1
+        let mut j = 0
+        while j < alen {
+            if to_lower(raw[k + j]) != attr[j] { ok = 0  break }
+            j += 1
+        }
+        if ok == 1 && raw[k + alen] == 61 && (k == tag_start || raw[k - 1] == 32 || raw[k - 1] == 9) {
+            let mut p = k + alen + 1
+            let mut q = 0
+            if p < tag_end && (raw[p] == 34 || raw[p] == 39) { q = raw[p]  p += 1 }
+            while p < tag_end && vec_len(out) < 220 {
+                let c = raw[p]
+                if q != 0 && c == q { break }
+                if q == 0 && (c == 32 || c == 62) { break }
+                vec_push(out, c)
+                p += 1
+            }
+            return vec_len(out)
+        }
+        k += 1
+    }
+    return 0
+}
+
+fn has_png_ext(url: &VecI64) -> i64 {
+    let n = vec_len(url)
+    let mut i = 0
+    while i + 3 < n {
+        if url[i] == 46 && to_lower(url[i + 1]) == 112 && to_lower(url[i + 2]) == 110 && to_lower(url[i + 3]) == 103 {
+            return 1
+        }
+        i += 1
+    }
+    return 0
+}
+
+// Map Latin-1 / UTF-8 accented Spanish/European chars to clean ASCII equivalents so no letters ever drop!
+fn map_latin1(c: i64) -> i64 {
+    if c >= 192 && c <= 197 { return 65 }  // À-Å -> A
+    if c == 199 { return 67 }              // Ç -> C
+    if c >= 200 && c <= 203 { return 69 }  // È-Ë -> E
+    if c >= 204 && c <= 207 { return 73 }  // Ì-Ï -> I
+    if c == 209 { return 78 }              // Ñ -> N
+    if c >= 210 && c <= 214 { return 79 }  // Ò-Ö -> O
+    if c >= 217 && c <= 220 { return 85 }  // Ù-Ü -> U
+    if c >= 224 && c <= 229 { return 97 }  // à-å -> a
+    if c == 231 { return 99 }              // ç -> c
+    if c >= 232 && c <= 235 { return 101 } // è-ë -> e
+    if c >= 236 && c <= 239 { return 105 } // ì-ï -> i
+    if c == 241 { return 110 }             // ñ -> n
+    if c >= 242 && c <= 246 { return 111 } // ò-ö -> o
+    if c >= 249 && c <= 252 { return 117 } // ù-ü -> u
+    if c == 169 { return 99 }              // © -> c
+    if c == 191 { return 63 }              // ¿ -> ?
+    if c == 161 { return 33 }              // ¡ -> !
+    return 0
+}
+
+// Token kinds: 0=word, 1=H1, 2=H2/H3, 3=link, 4=bold, 5=code, 6=newline, 7=paragraph_gap, 8=list_bullet, 9=search_input, 10=png_image
+fn push_tok(tok_starts: &mut VecI64, tok_lens: &mut VecI64, tok_kinds: &mut VecI64, tok_links: &mut VecI64, tok_cols: &mut VecI64, tok_aligns: &mut VecI64, st: i64, ln: i64, kind: i64, lid: i64, col: i64, align: i64) -> void {
+    if vec_len(tok_starts) >= 5000 { return }
+    vec_push(tok_starts, st)
+    vec_push(tok_lens, ln)
+    vec_push(tok_kinds, kind)
+    vec_push(tok_links, lid)
+    vec_push(tok_cols, col)
+    vec_push(tok_aligns, align)
+}
+
+fn parse_html_inline(raw: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI64, tok_starts: &mut VecI64, tok_lens: &mut VecI64, tok_kinds: &mut VecI64, tok_links: &mut VecI64, tok_cols: &mut VecI64, tok_aligns: &mut VecI64, link_chars: &mut VecI64, link_starts: &mut VecI64, link_lens: &mut VecI64, img_chars: &mut VecI64, img_starts: &mut VecI64, img_lens: &mut VecI64, form_action: &mut VecI64, form_param: &mut VecI64, css_sheet: &mut VecI64) -> void {
+    extract_title_fast(raw, page_title)
+    vec_clear(doc_chars)
+    vec_clear(tok_starts)
+    vec_clear(tok_lens)
+    vec_clear(tok_kinds)
+    vec_clear(tok_links)
+    vec_clear(tok_cols)
+    vec_clear(tok_aligns)
+    vec_clear(link_chars)
+    vec_clear(link_starts)
+    vec_clear(link_lens)
+    vec_clear(img_chars)
+    vec_clear(img_starts)
+    vec_clear(img_lens)
+    vec_clear(form_action)
+    vec_clear(form_param)
+    for k in 0..6 { css_sheet[k] = -1 }
+    let mut has_input_tok = 0
+    let a_src = bytes("src")
+    let a_act = bytes("action")
+    let a_typ = bytes("type")
+    let a_nam = bytes("name")
+    let a_sty = bytes("style")
+    let a_aln = bytes("align")
+    let a_bgc = bytes("bgcolor")
+    let mut aval = vec_new()
+    let mut iprops = vec_filled(6, -1)
+
+    let n = vec_len(raw)
+    let start_pos = find_article_start(raw)
+    let mut cur_col = -1
+    let mut cur_align = 0
+    // Prepend page_title as a crisp large H1 when jumping directly into mw-content-text!
+    if start_pos > 0 && vec_len(page_title) > 0 {
+        let mut ti = 0
+        let tn = vec_len(page_title)
+        let mut ws = 0
+        let mut wl = 0
+        while ti < tn {
+            let c = page_title[ti]
+            if c == 32 {
+                if wl > 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, ws, wl, 1, -1, -1, 0)  ws = vec_len(doc_chars)  wl = 0 }
+            } else {
+                vec_push(doc_chars, c)
+                wl += 1
+            }
+            ti += 1
+        }
+        if wl > 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, ws, wl, 1, -1, -1, 0) }
+        push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 7, -1, -1, cur_align)
+    }
+
+    let mut i = start_pos
+    let mut skip_depth = 0
+    let mut cur_kind = 0
+    let mut cur_link = -1
+    let mut word_start = vec_len(doc_chars)
+    let mut word_len = 0
+    let mut last_brk = 1
+
+    while i < n && vec_len(tok_starts) < 4900 {
+        let c = raw[i]
+        if c == 60 {
+            if word_len > 0 {
+                push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, word_start, word_len, cur_kind, cur_link, cur_col, cur_align)
+                word_start = vec_len(doc_chars)
+                word_len = 0
+                last_brk = 0
+            }
+            let mut is_close = 0
+            let mut tp = i + 1
+            if tp < n && raw[tp] == 47 { is_close = 1  tp += 1 }
+            if is_close == 0 && tp + 2 < n && raw[tp] == 33 && raw[tp + 1] == 45 && raw[tp + 2] == 45 {
+                i = tp + 3
+                while i + 2 < n {
+                    if raw[i] == 45 && raw[i + 1] == 45 && raw[i + 2] == 62 { i += 3  break }
+                    i += 1
+                }
+                continue
+            }
+            let mut tend = tp
+            let mut in_q = 0
+            while tend < n {
+                let tc = raw[tend]
+                if in_q == 0 {
+                    if tc == 62 { break }
+                    if tc == 34 || tc == 39 { in_q = tc }
+                } else if tc == in_q {
+                    in_q = 0
+                }
+                tend += 1
+            }
+
+            // HTML5 RAWTEXT elements (<script> and <style>): scan directly to </script> or </style>!
+            if is_close == 0 && tag_is5(raw, tp, 115, 99, 114, 105, 112) == 1 {
+                // Jump straight to </script>
+                i = tend + 1
+                while i + 8 < n {
+                    if raw[i] == 60 && raw[i + 1] == 47 && tag_is5(raw, i + 2, 115, 99, 114, 105, 112) == 1 {
+                        while i < n && raw[i] != 62 { i += 1 }
+                        if i < n { i += 1 }
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            if is_close == 0 && tag_is5(raw, tp, 115, 116, 121, 108, 101) == 1 {
+                // Parse real CSS <style> block!
+                let css_start = tend + 1
+                i = css_start
+                while i + 7 < n {
+                    if raw[i] == 60 && raw[i + 1] == 47 && tag_is5(raw, i + 2, 115, 116, 121, 108, 101) == 1 {
+                        css_parse_sheet(raw, css_start, i, css_sheet)
+                        while i < n && raw[i] != 62 { i += 1 }
+                        if i < n { i += 1 }
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+
+            let is_skip_tag =
+                tag_is3(raw, tp, 115, 118, 103) == 1 ||           // svg
+                tag_is3(raw, tp, 110, 97, 118) == 1 ||            // nav
+                tag_is5(raw, tp, 97, 115, 105, 100, 101) == 1 ||  // aside
+                tag_is6(raw, tp, 102, 111, 111, 116, 101, 114) == 1 || // footer
+                tag_is6(raw, tp, 115, 101, 108, 101, 99, 116) == 1 || // select
+                tag_is5(raw, tp, 116, 105, 116, 108, 101) == 1 || // title
+                (start_pos > 0 && tag_is5(raw, tp, 116, 97, 98, 108, 101) == 1)
+
+            if is_skip_tag {
+                if is_close == 0 { skip_depth += 1 }
+                else if skip_depth > 0 { skip_depth -= 1 }
+            } else if skip_depth == 0 {
+                // Check <center> / </center> and <body bgcolor=...> and inline style="..."
+                if tag_is6(raw, tp, 99, 101, 110, 116, 101, 114) == 1 {
+                    if is_close == 0 { cur_align = 1 } else { cur_align = 0 }
+                }
+                if is_close == 0 && tag_is4(raw, tp, 98, 111, 100, 121) == 1 {
+                    if extract_attr(raw, tp, tend, &a_bgc, &mut aval) > 0 {
+                        let bc = css_parse_color(&aval, 0, vec_len(&aval))
+                        if bc >= 0 { css_sheet[0] = bc }
+                    }
+                }
+                if is_close == 0 {
+                    if extract_attr(raw, tp, tend, &a_aln, &mut aval) > 0 {
+                        if css_lower(aval[0]) == 99 { cur_align = 1 }
+                        else if css_lower(aval[0]) == 108 { cur_align = 0 }
+                    }
+                    if extract_attr(raw, tp, tend, &a_sty, &mut aval) > 0 {
+                        for k in 0..6 { iprops[k] = -1 }
+                        iprops[3] = 0
+                        css_parse_decls(&aval, 0, vec_len(&aval), &mut iprops)
+                        if iprops[0] >= 0 { cur_col = iprops[0] }
+                        if iprops[2] >= 0 { cur_align = iprops[2] }
+                        if iprops[4] == 1 && cur_kind == 0 { cur_kind = 4 }
+                    }
+                } else {
+                    cur_col = -1
+                }
+                if is_close == 0 && tag_is3(raw, tp, 105, 109, 103) == 1 && vec_len(img_starts) < 4 {
+                    // <img src="...png"> -> queue native PNG image!
+                    if extract_attr(raw, tp, tend, &a_src, &mut aval) > 0 && has_png_ext(&aval) == 1 {
+                        let iid = vec_len(img_starts)
+                        let ist = vec_len(img_chars)
+                        for k in 0..vec_len(&aval) { vec_push(img_chars, aval[k]) }
+                        vec_push(img_starts, ist)
+                        vec_push(img_lens, vec_len(&aval))
+                        push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 10, iid, -1, cur_align)
+                        last_brk = 1
+                    }
+                } else if is_close == 0 && tag_is4(raw, tp, 102, 111, 114, 109) == 1 && vec_len(form_action) == 0 {
+                    // <form action="...">
+                    if extract_attr(raw, tp, tend, &a_act, &mut aval) > 0 {
+                        for k in 0..vec_len(&aval) { vec_push(form_action, aval[k]) }
+                    }
+                } else if is_close == 0 && tag_is5(raw, tp, 105, 110, 112, 117, 116) == 1 && has_input_tok == 0 {
+                    // <input type="text|search" name="..."> -> interactive search box!
+                    let tlen = extract_attr(raw, tp, tend, &a_typ, &mut aval)
+                    let mut is_text = 1
+                    if tlen > 0 {
+                        let c0 = to_lower(aval[0])
+                        // Skip hidden(104), submit(115 with 'u'), checkbox(99), radio(114), button(98)
+                        if c0 == 104 || c0 == 99 || c0 == 114 || c0 == 98 { is_text = 0 }
+                        if c0 == 115 && tlen > 1 && to_lower(aval[1]) == 117 { is_text = 0 }
+                    }
+                    if is_text == 1 {
+                        if extract_attr(raw, tp, tend, &a_nam, &mut aval) > 0 {
+                            vec_clear(form_param)
+                            for k in 0..vec_len(&aval) { vec_push(form_param, aval[k]) }
+                        }
+                        if vec_len(form_param) == 0 { vec_push(form_param, 113) } // default 'q'
+                        push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 9, 0, -1, cur_align)
+                        has_input_tok = 1
+                        last_brk = 1
+                    }
+                } else if tag_is2(raw, tp, 104, 49) == 1 {
+                    if last_brk == 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 7, -1, -1, cur_align)  last_brk = 1 }
+                    if is_close == 0 { cur_kind = 1 } else { cur_kind = 0  push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 7, -1, -1, cur_align)  last_brk = 1 }
+                } else if tag_is2(raw, tp, 104, 50) == 1 || tag_is2(raw, tp, 104, 51) == 1 {
+                    if last_brk == 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 7, -1, -1, cur_align)  last_brk = 1 }
+                    if is_close == 0 { cur_kind = 2 } else { cur_kind = 0  push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 6, -1, -1, cur_align)  last_brk = 1 }
+                } else if tp < n && to_lower(raw[tp]) == 97 && (tp + 1 >= n || raw[tp + 1] == 32 || raw[tp + 1] == 62) {
+                    if is_close == 0 {
+                        let lid = extract_href(raw, tp, tend, link_chars, link_starts, link_lens)
+                        if lid >= 0 { cur_kind = 3  cur_link = lid }
+                    } else {
+                        cur_kind = 0  cur_link = -1
+                    }
+                } else if (tp < n && to_lower(raw[tp]) == 98 && (tp + 1 >= n || raw[tp + 1] == 32 || raw[tp + 1] == 62)) ||
+                          tag_is6(raw, tp, 115, 116, 114, 111, 110, 103) == 1 {
+                    if is_close == 0 && cur_kind == 0 { cur_kind = 4 }
+                    else if is_close == 1 && cur_kind == 4 { cur_kind = 0 }
+                } else if tag_is4(raw, tp, 99, 111, 100, 101) == 1 || tag_is3(raw, tp, 112, 114, 101) == 1 {
+                    if is_close == 0 { cur_kind = 5 } else { cur_kind = 0 }
+                } else if tag_is2(raw, tp, 108, 105) == 1 {
+                    if is_close == 0 {
+                        if last_brk == 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 6, -1, -1, cur_align) }
+                        push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 8, -1, -1, cur_align)
+                        last_brk = 1
+                    }
+                } else if (tp < n && to_lower(raw[tp]) == 112 && (tp + 1 >= n || raw[tp + 1] == 32 || raw[tp + 1] == 62)) {
+                    if last_brk == 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 7, -1, -1, cur_align)  last_brk = 1 }
+                } else if tag_is2(raw, tp, 98, 114) == 1 || tag_is2(raw, tp, 116, 114) == 1 || tag_is3(raw, tp, 100, 105, 118) == 1 {
+                    if last_brk == 0 { push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, 0, 6, -1, -1, cur_align)  last_brk = 1 }
+                }
+            }
+            if tend < n { i = tend + 1 } else { i = n }
+            continue
+        }
+
+        if skip_depth > 0 { i += 1  continue }
+
+        let mut ch = c
+        if ch == 38 {
+            let mut j = i + 1
+            while j < n && j < i + 9 && raw[j] != 59 { j += 1 }
+            if j < n && raw[j] == 59 {
+                if tag_is3(raw, i + 1, 97, 109, 112) == 1 { ch = 38 }
+                else if tag_is2(raw, i + 1, 108, 116) == 1 { ch = 60 }
+                else if tag_is2(raw, i + 1, 103, 116) == 1 { ch = 62 }
+                else if tag_is3(raw, i + 1, 110, 98, 115) == 1 { ch = 32 }
+                else if tag_is4(raw, i + 1, 113, 117, 111, 116) == 1 { ch = 34 }
+                else { ch = 39 }
+                i = j
+            }
+        }
+
+        if ch == 10 || ch == 13 || ch == 9 || ch == 32 {
+            if word_len > 0 {
+                push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, word_start, word_len, cur_kind, cur_link, cur_col, cur_align)
+                word_start = vec_len(doc_chars)
+                word_len = 0
+                last_brk = 0
+            }
+        } else if ch == 195 && i + 1 < n {
+            // UTF-8 2-byte Latin-1 accented character (á, é, í, ó, ú, ñ, etc.)
+            let m = map_latin1(raw[i + 1] + 64)
+            i += 1
+            if m >= 33 { vec_push(doc_chars, m)  word_len += 1 }
+        } else if ch >= 160 && ch <= 255 {
+            // ISO-8859-1 / Latin-1 accented character (used by google.es!)
+            let m = map_latin1(ch)
+            if m >= 33 { vec_push(doc_chars, m)  word_len += 1 }
+        } else if ch >= 33 && ch <= 126 {
+            vec_push(doc_chars, ch)
+            word_len += 1
+            if word_len >= 48 {
+                push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, word_start, word_len, cur_kind, cur_link, cur_col, cur_align)
+                word_start = vec_len(doc_chars)
+                word_len = 0
+                last_brk = 0
+            }
+        }
+        i += 1
+    }
+
+    if word_len > 0 {
+        push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, word_start, word_len, cur_kind, cur_link, cur_col, cur_align)
+    }
+}
+
+fn resolve_url(base_url: &VecI64, link_chars: &VecI64, lstart: i64, llen: i64, out: &mut VecI64) -> void {
+    vec_clear(out)
+    if llen >= 4 && to_lower(link_chars[lstart]) == 104 && to_lower(link_chars[lstart + 1]) == 116 &&
+       to_lower(link_chars[lstart + 2]) == 116 && to_lower(link_chars[lstart + 3]) == 112 {
+        for i in 0..llen { vec_push(out, link_chars[lstart + i]) }
+        return
+    }
+    if llen >= 2 && link_chars[lstart] == 47 && link_chars[lstart + 1] == 47 {
+        let pre = bytes("https:")
+        for i in 0..vec_len(&pre) { vec_push(out, pre[i]) }
+        for i in 0..llen { vec_push(out, link_chars[lstart + i]) }
+        return
+    }
+    let bn = vec_len(base_url)
+    let mut slashes = 0
+    let mut origin_end = bn
+    let mut i = 0
+    while i < bn {
+        if base_url[i] == 47 {
+            slashes += 1
+            if slashes == 3 { origin_end = i  break }
+        }
+        i += 1
+    }
+    for j in 0..origin_end { vec_push(out, base_url[j]) }
+    if llen > 0 && link_chars[lstart] != 47 { vec_push(out, 47) }
+    for j in 0..llen { vec_push(out, link_chars[lstart + j]) }
+}
+
+fn load_live_url(url: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI64, tok_starts: &mut VecI64, tok_lens: &mut VecI64, tok_kinds: &mut VecI64, tok_links: &mut VecI64, tok_cols: &mut VecI64, tok_aligns: &mut VecI64, link_chars: &mut VecI64, link_starts: &mut VecI64, link_lens: &mut VecI64, img_pix: &mut VecI64, img_pstarts: &mut VecI64, img_ws: &mut VecI64, img_hs: &mut VecI64, form_action: &mut VecI64, form_param: &mut VecI64, css_sheet: &mut VecI64) -> i64 {
+    vec_clear(img_pix)
+    vec_clear(img_pstarts)
+    vec_clear(img_ws)
+    vec_clear(img_hs)
+    let mut raw = vec_new()
+    let n = punk_fetch_url(url, &mut raw)
+    if n <= 0 {
+        vec_clear(page_title)
+        vec_clear(doc_chars)
+        vec_clear(tok_starts)
+        vec_clear(tok_lens)
+        vec_clear(tok_kinds)
+        vec_clear(tok_links)
+        let msg = bytes("Could not load URL via native TLS 1.3 / DNS.")
+        for i in 0..vec_len(&msg) { vec_push(doc_chars, msg[i]) }
+        push_tok(tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, 0, vec_len(&msg), 1, -1, -1, 0)
+        return 0
+    }
+    let mut img_chars = vec_new()
+    let mut img_starts = vec_new()
+    let mut img_lens = vec_new()
+    parse_html_inline(&raw, page_title, doc_chars, tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, link_chars, link_starts, link_lens, &mut img_chars, &mut img_starts, &mut img_lens, form_action, form_param, css_sheet)
+
+    // Download & decode up to 4 real PNG images natively via TLS 1.3 + png_decode!
+    let nimg = vec_len(&img_starts)
+    let mut ii = 0
+    while ii < nimg {
+        let mut iurl = vec_new()
+        resolve_url(url, &img_chars, img_starts[ii], img_lens[ii], &mut iurl)
+        let mut iraw = vec_new()
+        let in_b = punk_fetch_url(&iurl, &mut iraw)
+        let pstart = vec_len(img_pix)
+        let mut iw = 0
+        let mut ih = 0
+        if in_b > 33 {
+            let mut dec = vec_new()
+            let mut meta = vec_filled(2, 0)
+            if png_decode(&iraw, &mut dec, &mut meta) == 0 {
+                iw = meta[0]
+                ih = meta[1]
+                for k in 0..vec_len(&dec) { vec_push(img_pix, dec[k]) }
+            }
+        }
+        vec_push(img_pstarts, pstart)
+        vec_push(img_ws, iw)
+        vec_push(img_hs, ih)
+        ii += 1
+    }
+    return n
+}
+
+fn build_search_url(base_url: &VecI64, form_action: &VecI64, form_param: &VecI64, query: &VecI64, out: &mut VecI64) -> void {
+    let mut act = vec_new()
+    if vec_len(form_action) > 0 {
+        resolve_url(base_url, form_action, 0, vec_len(form_action), &mut act)
+    } else {
+        let def = bytes("https://html.duckduckgo.com/html/")
+        for i in 0..vec_len(&def) { vec_push(&mut act, def[i]) }
+    }
+    vec_clear(out)
+    for i in 0..vec_len(&act) { vec_push(out, act[i]) }
+    vec_push(out, 63) // '?'
+    if vec_len(form_param) > 0 {
+        for i in 0..vec_len(form_param) { vec_push(out, form_param[i]) }
+    } else {
+        vec_push(out, 113) // 'q'
+    }
+    vec_push(out, 61) // '='
+    for i in 0..vec_len(query) {
+        let c = query[i]
+        if c == 32 { vec_push(out, 43) } // '+'
+        else { vec_push(out, c) }
+    }
+}
+
+fn keycode_to_ascii(kc: i64, shift: i64) -> i64 {
+    if kc == 9   { return 27 }
+    if kc == 36  { return 13 }
+    if kc == 22  { return 8 }
+    if kc == 111 { return 201 }
+    if kc == 116 { return 202 }
+    if kc == 112 { return 203 }
+    if kc == 117 { return 204 }
+    if kc == 10  { return 49 }
+    if kc == 11  { return 50 }
+    if kc == 12  { return 51 }
+    if kc == 13  { return 52 }
+    if kc == 14  { return 53 }
+    if kc == 15  { return 54 }
+    if kc == 16  { return 55 }
+    if kc == 17  { return 56 }
+    if kc == 18  { return 57 }
+    if kc == 19  { return 48 }
+    if kc == 20  { if shift == 1 { return 95 } return 45 }
+    if kc == 21  { if shift == 1 { return 43 } return 61 }
+    if kc == 24  { if shift == 1 { return 81 } return 113 }
+    if kc == 25  { if shift == 1 { return 87 } return 119 }
+    if kc == 26  { if shift == 1 { return 69 } return 101 }
+    if kc == 27  { if shift == 1 { return 82 } return 114 }
+    if kc == 28  { if shift == 1 { return 84 } return 116 }
+    if kc == 29  { if shift == 1 { return 89 } return 121 }
+    if kc == 30  { if shift == 1 { return 85 } return 117 }
+    if kc == 31  { if shift == 1 { return 73 } return 105 }
+    if kc == 32  { if shift == 1 { return 79 } return 111 }
+    if kc == 33  { if shift == 1 { return 80 } return 112 }
+    if kc == 38  { if shift == 1 { return 65 } return 97 }
+    if kc == 39  { if shift == 1 { return 83 } return 115 }
+    if kc == 40  { if shift == 1 { return 68 } return 100 }
+    if kc == 41  { if shift == 1 { return 70 } return 102 }
+    if kc == 42  { if shift == 1 { return 71 } return 103 }
+    if kc == 43  { if shift == 1 { return 72 } return 104 }
+    if kc == 44  { if shift == 1 { return 74 } return 106 }
+    if kc == 45  { if shift == 1 { return 75 } return 107 }
+    if kc == 46  { if shift == 1 { return 76 } return 108 }
+    if kc == 47  { if shift == 1 { return 58 } return 59 }
+    if kc == 52  { if shift == 1 { return 90 } return 122 }
+    if kc == 53  { if shift == 1 { return 88 } return 120 }
+    if kc == 54  { if shift == 1 { return 67 } return 99 }
+    if kc == 55  { if shift == 1 { return 86 } return 118 }
+    if kc == 56  { if shift == 1 { return 66 } return 98 }
+    if kc == 57  { if shift == 1 { return 78 } return 110 }
+    if kc == 58  { if shift == 1 { return 77 } return 109 }
+    if kc == 60  { if shift == 1 { return 58 } return 46 }
+    if kc == 61  { if shift == 1 { return 63 } return 47 }
+    if kc == 65  { return 32 }
+    return 0
+}
+
+fn render_browser(fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64, fd: i64, pix: i64, win: i64, gc: i64, cur_url: &VecI64, url_focus: i64, page_title: &VecI64, doc_chars: &VecI64, tok_starts: &VecI64, tok_lens: &VecI64, tok_kinds: &VecI64, tok_links: &VecI64, tok_cols: &VecI64, tok_aligns: &VecI64, css_sheet: &VecI64, link_count: i64, img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64, input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64, scroll_px: i64, fetched_bytes: i64, loading: i64, dark_mode: i64, hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_lid: &mut VecI64) -> i64 {
+    vec_clear(hit_x0)
+    vec_clear(hit_y0)
+    vec_clear(hit_x1)
+    vec_clear(hit_y1)
+    vec_clear(hit_lid)
+    input_box[0] = -1  input_box[1] = -1  input_box[2] = -1  input_box[3] = -1
+
+    let mut c_canvas = rgb(248, 250, 252)
+    let mut c_page   = rgb(255, 255, 255)
+    let mut c_chrome = rgb(241, 245, 249)
+    let mut c_tab    = rgb(255, 255, 255)
+    let mut c_btn    = rgb(226, 232, 240)
+    let mut c_border = rgb(203, 213, 225)
+    let mut c_input  = rgb(255, 255, 255)
+    let mut c_text   = rgb(30, 41, 59)
+    let mut c_muted  = rgb(100, 116, 139)
+    let mut c_head   = rgb(15, 23, 42)
+    let mut c_link   = rgb(37, 99, 235)
+    let mut c_codebg = rgb(241, 245, 249)
+    let mut c_codefg = rgb(15, 118, 110)
+
+    if dark_mode == 1 {
+        c_canvas = rgb(11, 15, 25)
+        c_page   = rgb(20, 27, 43)
+        c_chrome = rgb(17, 23, 37)
+        c_tab    = rgb(28, 38, 60)
+        c_btn    = rgb(32, 44, 68)
+        c_border = rgb(44, 58, 86)
+        c_input  = rgb(12, 17, 29)
+        c_text   = rgb(226, 232, 240)
+        c_muted  = rgb(148, 163, 184)
+        c_head   = rgb(248, 250, 252)
+        c_link   = rgb(96, 165, 250)
+        c_codebg = rgb(13, 18, 30)
+        c_codefg = rgb(74, 222, 128)
+    }
+
+    if dark_mode == 0 {
+        if css_sheet[0] >= 0 { c_page = css_sheet[0] }
+        if css_sheet[1] >= 0 { c_text = css_sheet[1] }
+        if css_sheet[2] >= 0 { c_link = css_sheet[2] }
+        if css_sheet[4] >= 0 { c_head = css_sheet[4] }
+    }
+    let vp_y0 = 114
+    let vp_y1 = fb_h - 28
+    fb_rect(fb, fb_w, fb_h, 0, 0, fb_w, fb_h, c_canvas)
+    fb_rect(fb, fb_w, fb_h, 0, 112, fb_w, vp_y1 - 110, c_page)
+
+    // Top Tab Strip
+    fb_rect(fb, fb_w, fb_h, 0, 0, fb_w, 38, c_chrome)
+    fb_rect(fb, fb_w, fb_h, 0, 37, fb_w, 1, c_border)
+    fb_rrect(fb, fb_w, fb_h, 12, 6, 440, 32, c_tab)
+    fb_rect(fb, fb_w, fb_h, 20, 6, 424, 2, rgb(37, 99, 235))
+    if loading == 1 {
+        let t_ld = bytes("Native TLS 1.3 handshake + loading...")
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 26, 13, &t_ld, 1, rgb(217, 119, 6))
+    } else if vec_len(page_title) > 0 {
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 26, 13, page_title, 1, c_head)
+    } else {
+        let t_def = bytes("punkWeb 0.6 - 100% Native")
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 26, 13, &t_def, 1, c_head)
+    }
+
+    // Light/Dark Mode toggle button
+    fb_rrect(fb, fb_w, fb_h, fb_w - 116, 7, 102, 24, c_btn)
+    if dark_mode == 1 {
+        let tm = bytes("Light Mode")
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 102, 10, &tm, 0, c_head)
+    } else {
+        let tm = bytes("Dark Mode")
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 100, 10, &tm, 0, c_head)
+    }
+
+    // Navigation Bar
+    fb_rect(fb, fb_w, fb_h, 0, 38, fb_w, 42, c_tab)
+    fb_rect(fb, fb_w, fb_h, 0, 79, fb_w, 1, c_border)
+    fb_rrect(fb, fb_w, fb_h, 14, 45, 30, 28, c_btn)
+    let _b1 = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 24, 50, 60, c_text, 0, fb_h)
+    fb_rrect(fb, fb_w, fb_h, 48, 45, 30, 28, c_btn)
+    let _b2 = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 59, 50, 62, c_text, 0, fb_h)
+    fb_rrect(fb, fb_w, fb_h, 82, 45, 30, 28, c_btn)
+    let _b3 = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 92, 50, 82, c_link, 0, fb_h)
+
+    let ab_x = 122
+    let ab_w = fb_w - 196
+    let mut ab_bd = c_border
+    if url_focus == 1 { ab_bd = rgb(37, 99, 235) }
+    fb_rrect(fb, fb_w, fb_h, ab_x, 45, ab_w, 28, c_input)
+    fb_border(fb, fb_w, fb_h, ab_x, 45, ab_w, 28, ab_bd)
+    fb_rrect(fb, fb_w, fb_h, ab_x + 10, 53, 8, 12, rgb(22, 163, 74))
+    let mut ulen = vec_len(cur_url)
+    if ulen > 110 { ulen = 110 }
+    let uw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, ab_x + 26, 50, cur_url, 0, ulen, 0, c_head, 0, fb_h)
+    if url_focus == 1 {
+        fb_rect(fb, fb_w, fb_h, ab_x + 26 + uw + 1, 50, 2, 17, rgb(37, 99, 235))
+    }
+
+    fb_rrect(fb, fb_w, fb_h, fb_w - 64, 45, 50, 28, rgb(37, 99, 235))
+    let s_go = bytes("Go")
+    let _wg = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 48, 50, &s_go, 1, rgb(255, 255, 255))
+
+    // Bookmarks Bar
+    fb_rect(fb, fb_w, fb_h, 0, 80, fb_w, 32, c_chrome)
+    fb_rect(fb, fb_w, fb_h, 0, 111, fb_w, 1, c_border)
+    for i in 0..5 {
+        let bx = 14 + i * 144
+        fb_rrect(fb, fb_w, fb_h, bx, 85, 134, 22, c_tab)
+        fb_border(fb, fb_w, fb_h, bx, 85, 134, 22, c_border)
+        if i == 0      { let b = bytes("Wikipedia")    let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 32, 87, &b, 0, c_text) }
+        else if i == 1 { let b = bytes("Google")       let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 42, 87, &b, 0, c_link) }
+        else if i == 2 { let b = bytes("DuckDuckGo")   let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 26, 87, &b, 0, c_text) }
+        else if i == 3 { let b = bytes("Hacker News")  let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 22, 87, &b, 0, c_text) }
+        else           { let b = bytes("punk GitHub")  let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 22, 87, &b, 0, c_link) }
+    }
+
+    // Centered Responsive Article Column (up to 920px wide on maximized screens!)
+    let mut col_w = fb_w - 140
+    if col_w > 920 { col_w = 920 }
+    if col_w < 360 { col_w = 360 }
+    let col_x0 = (fb_w - col_w) / 2
+    let col_x1 = col_x0 + col_w
+    let mut cx = col_x0
+    let mut cy = 132 - scroll_px
+    let ntok = vec_len(tok_starts)
+    let sp_w = char_adv(body_w, 32)
+    let hsp_w = char_adv(head_w, 32)
+
+    for t in 0..ntok {
+        let kind = tok_kinds[t]
+        if kind == 6 {
+            if cx > col_x0 { cx = col_x0  cy += 23 }
+        } else if kind == 7 {
+            if cx > col_x0 { cx = col_x0  cy += 23 }
+            cy += 10
+        } else if kind == 8 {
+            // Only draw list bullet if followed by real text token!
+            if t + 1 < ntok && tok_kinds[t + 1] <= 5 {
+                if cx > col_x0 { cx = col_x0  cy += 23 }
+                cx = col_x0 + 18
+                if cy + 18 > vp_y0 && cy < vp_y1 {
+                    fb_rrect(fb, fb_w, fb_h, col_x0 + 5, cy + 7, 5, 5, c_muted)
+                }
+            }
+        } else if kind == 9 {
+            // Interactive on-page Search Input Box + Search button!
+            if cx > col_x0 { cx = col_x0  cy += 24 }
+            cy += 8
+            let ib_w = 420
+            let ib_h = 34
+            let mut ib_x = col_x0
+            if tok_aligns[t] == 1 || css_sheet[3] == 1 { ib_x = (fb_w - (ib_w + 98)) / 2 }
+            if cy + ib_h > vp_y0 && cy < vp_y1 {
+                let mut ib_bd = c_border
+                if input_focus == 1 { ib_bd = rgb(37, 99, 235) }
+                fb_rrect(fb, fb_w, fb_h, ib_x, cy, ib_w, ib_h, c_input)
+                fb_border(fb, fb_w, fb_h, ib_x, cy, ib_w, ib_h, ib_bd)
+                if vec_len(input_buf) > 0 {
+                    let iw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, ib_x + 12, cy + 8, input_buf, 0, c_head)
+                    if input_focus == 1 { fb_rect(fb, fb_w, fb_h, ib_x + 12 + iw + 1, cy + 8, 2, 18, rgb(37, 99, 235)) }
+                } else {
+                    let ph = bytes("Type to search and press Enter...")
+                    let _pw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, ib_x + 12, cy + 8, &ph, 0, c_muted)
+                    if input_focus == 1 { fb_rect(fb, fb_w, fb_h, ib_x + 12, cy + 8, 2, 18, rgb(37, 99, 235)) }
+                }
+                // Blue Search submit button
+                fb_rrect(fb, fb_w, fb_h, ib_x + ib_w + 10, cy, 88, ib_h, rgb(37, 99, 235))
+                let sb = bytes("Search")
+                let _sw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, ib_x + ib_w + 30, cy + 8, &sb, 1, rgb(255, 255, 255))
+                input_box[0] = ib_x
+                input_box[1] = cy
+                input_box[2] = ib_x + ib_w + 98
+                input_box[3] = cy + ib_h
+            }
+            cy += ib_h + 16
+            cx = col_x0
+        } else if kind == 10 {
+            // Real decoded PNG image!
+            let iid = tok_links[t]
+            if iid >= 0 && iid < vec_len(img_ws) && img_ws[iid] > 0 && img_hs[iid] > 0 {
+                if cx > col_x0 { cx = col_x0  cy += 24 }
+                cy += 8
+                let sw = img_ws[iid]
+                let sh = img_hs[iid]
+                let mut dw = sw
+                let mut dh = sh
+                if dw > 560 { dh = (dh * 560) / dw  dw = 560 }
+                if dh > 320 { dw = (dw * 320) / dh  dh = 320 }
+                if cy + dh > vp_y0 && cy < vp_y1 {
+                    let mut img_x = col_x0
+                    if tok_aligns[t] == 1 || css_sheet[3] == 1 { img_x = (fb_w - dw) / 2 }
+                    fb_blit_argb(fb, fb_w, fb_h, img_x, cy, dw, dh, img_pix, img_pstarts[iid], sw, sh, vp_y0, vp_y1)
+                }
+                cy += dh + 14
+                cx = col_x0
+            }
+        } else {
+            let ts = tok_starts[t]
+            let tl = tok_lens[t]
+            let lid = tok_links[t]
+            if kind == 1 {
+                // Large 18x26 native vector H1 heading!
+                let ww = measure_range(head_w, doc_chars, ts, tl, 1)
+                if cx > col_x0 && cx + ww > col_x1 { cx = col_x0  cy += 32 }
+                if cy + 28 > vp_y0 && cy < vp_y1 {
+                    let _dw = draw_range_aa(fb, fb_w, fb_h, head_a, head_w, 18, 26, cx, cy, doc_chars, ts, tl, 1, c_head, vp_y0, vp_y1)
+                }
+                cx += ww + hsp_w
+            } else {
+                let mut bold = 0
+                if kind == 2 || kind == 4 { bold = 1 }
+                let ww = measure_range(body_w, doc_chars, ts, tl, bold)
+                if cx > col_x0 && cx + ww > col_x1 { cx = col_x0  cy += 23 }
+                if cy + 20 > vp_y0 && cy < vp_y1 {
+                    if kind == 2 {
+                        let _dw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, cx, cy, doc_chars, ts, tl, 1, c_head, vp_y0, vp_y1)
+                    } else if kind == 3 && lid >= 0 {
+                        let dw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, cx, cy, doc_chars, ts, tl, 0, c_link, vp_y0, vp_y1)
+                        if cy + 16 >= vp_y0 && cy + 16 < vp_y1 {
+                            fb_rect(fb, fb_w, fb_h, cx, cy + 16, dw, 1, c_link)
+                        }
+                        vec_push(hit_x0, cx)
+                        vec_push(hit_y0, cy)
+                        vec_push(hit_x1, cx + dw)
+                        vec_push(hit_y1, cy + 18)
+                        vec_push(hit_lid, lid)
+                    } else if kind == 4 {
+                        let _dw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, cx, cy, doc_chars, ts, tl, 1, c_head, vp_y0, vp_y1)
+                    } else if kind == 5 {
+                        fb_rrect(fb, fb_w, fb_h, cx - 2, cy, ww + 4, 18, c_codebg)
+                        let _dw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, cx, cy, doc_chars, ts, tl, 0, c_codefg, vp_y0, vp_y1)
+                    } else {
+                        let mut tc_col = c_text
+                        if dark_mode == 0 && tok_cols[t] >= 0 { tc_col = tok_cols[t] }
+                        let _dw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, cx, cy, doc_chars, ts, tl, 0, tc_col, vp_y0, vp_y1)
+                    }
+                }
+                cx += ww + sp_w
+            }
+        }
+    }
+
+    let doc_h = (cy + scroll_px) - 114 + 48
+    let vp_h = vp_y1 - vp_y0
+    if doc_h > vp_h {
+        fb_rect(fb, fb_w, fb_h, fb_w - 12, vp_y0 + 4, 6, vp_h - 8, c_chrome)
+        let mut ty = vp_y0 + 4 + (scroll_px * (vp_h - 56)) / doc_h
+        if ty > vp_y1 - 48 { ty = vp_y1 - 48 }
+        fb_rrect(fb, fb_w, fb_h, fb_w - 12, ty, 6, 44, c_border)
+    }
+
+    // Status Bar
+    let sy = fb_h - 26
+    fb_rect(fb, fb_w, fb_h, 0, sy, fb_w, 26, c_chrome)
+    fb_rect(fb, fb_w, fb_h, 0, sy, fb_w, 1, c_border)
+    let s1 = bytes("Native TLS 1.3 OK  |  Bytes: ")
+    let w1 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 16, sy + 4, &s1, 0, rgb(22, 163, 74))
+    let w2 = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, 16 + w1, sy + 4, fetched_bytes, c_text)
+    let s2 = bytes("  |  Links: ")
+    let w3 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 16 + w1 + w2, sy + 4, &s2, 0, c_muted)
+    let _w4 = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, 16 + w1 + w2 + w3, sy + 4, link_count, c_link)
+    let s3 = bytes("100% Native punk (0 curl, 0 OpenSSL, 0 FreeType, 0 libc)")
+    let _w5 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 410, sy + 4, &s3, 0, c_muted)
+
+    // Dynamic-resolution atomic blit!
+    x11_blit_wh(fd, pix, gc, fb, fb_w, fb_h)
+    x_copy_area(fd, pix, win, gc, fb_w, fb_h)
+    return doc_h
+}
+
+fn copy_vec(dst: &mut VecI64, src: &VecI64) -> void {
+    vec_clear(dst)
+    for i in 0..vec_len(src) { vec_push(dst, src[i]) }
+}
+
+fn main() -> i64 {
+    let mut auth_name = vec_new()
+    let mut auth_data = vec_new()
+    if argc() >= 2 {
+        let mut auth_path = vec_new()
+        argv_read(1, &mut auth_path)
+        let mut raw = vec_new()
+        let rlen = fs_read_vpath(&auth_path, &mut raw)
+        if rlen >= 12 {
+            let mut pos = 2
+            pos = pos + 2 + r_u16_be(&raw, pos)
+            pos = pos + 2 + r_u16_be(&raw, pos)
+            let nlen = r_u16_be(&raw, pos)
+            pos = pos + 2
+            for i in 0..nlen { vec_push(&mut auth_name, vec_get(&raw, pos + i)) }
+            pos = pos + nlen
+            let clen = r_u16_be(&raw, pos)
+            pos = pos + 2
+            for i in 0..clen { vec_push(&mut auth_data, vec_get(&raw, pos + i)) }
+        }
+    }
+
+    let fd = x11_connect()
+    if fd < 0 {
+        println("punkWeb: no se pudo conectar a X11")
+        return 1
+    }
+
+    let nlen = vec_len(&auth_name)
+    let clen = vec_len(&auth_data)
+    let npad = (4 - (nlen % 4)) % 4
+    let cpad = (4 - (clen % 4)) % 4
+
+    sys_write_byte(fd, 108)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 11)
+    w_u16(fd, 0)
+    w_u16(fd, nlen)
+    w_u16(fd, clen)
+    w_u16(fd, 0)
+    for i in 0..nlen { sys_write_byte(fd, vec_get(&auth_name, i)) }
+    for i in 0..npad { sys_write_byte(fd, 0) }
+    for i in 0..clen { sys_write_byte(fd, vec_get(&auth_data, i)) }
+    for i in 0..cpad { sys_write_byte(fd, 0) }
+
+    let status = sys_read_byte(fd)
+    let _b1 = sys_read_byte(fd)
+    let _maj = sys_read_byte(fd) | (sys_read_byte(fd) << 8)
+    let _min = sys_read_byte(fd) | (sys_read_byte(fd) << 8)
+    let extra_bytes = (sys_read_byte(fd) | (sys_read_byte(fd) << 8)) * 4
+    let mut setup = vec_new()
+    for _ in 0..extra_bytes { vec_push(&mut setup, sys_read_byte(fd)) }
+    if status != 1 { return 1 }
+
+    let rid_base = r_u32_le(&setup, 4)
+    let vendor_len = r_u16_le(&setup, 16)
+    let num_formats = vec_get(&setup, 21)
+    let vpad = (4 - (vendor_len % 4)) % 4
+    let scr_off = 32 + vendor_len + vpad + num_formats * 8
+    let root_win = r_u32_le(&setup, scr_off)
+    let root_depth = vec_get(&setup, scr_off + 38)
+
+    let mut win_w = 1120
+    let mut win_h = 720
+    let win = rid_base + 1
+    let gc  = rid_base + 2
+    let mut pix = rid_base + 3
+    let mut next_rid = rid_base + 4
+
+    // EventMask: KeyPress(1) | ButtonPress(4) | Exposure(32768) | StructureNotify(131072) = 163845
+    sys_write_byte(fd, 1)
+    sys_write_byte(fd, root_depth)
+    w_u16(fd, 10)
+    w_u32(fd, win)
+    w_u32(fd, root_win)
+    w_u16(fd, 80)
+    w_u16(fd, 40)
+    w_u16(fd, win_w)
+    w_u16(fd, win_h)
+    w_u16(fd, 0)
+    w_u16(fd, 1)
+    w_u32(fd, 0)
+    w_u32(fd, 2050)
+    w_u32(fd, rgb(255, 255, 255))
+    w_u32(fd, 163845)
+
+    let wtitle = bytes("punkWeb 0.8 ")
+    sys_write_byte(fd, 18)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 9)
+    w_u32(fd, win)
+    w_u32(fd, 39)
+    w_u32(fd, 31)
+    sys_write_byte(fd, 8)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 0)
+    w_u32(fd, 12)
+    for i in 0..12 { sys_write_byte(fd, wtitle[i]) }
+
+    sys_write_byte(fd, 55)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 5)
+    w_u32(fd, gc)
+    w_u32(fd, win)
+    w_u32(fd, 4)
+    w_u32(fd, 16777215)
+
+    x_create_pixmap(fd, root_depth, pix, win, win_w, win_h)
+
+    sys_write_byte(fd, 8)
+    sys_write_byte(fd, 0)
+    w_u16(fd, 2)
+    w_u32(fd, win)
+
+    // Rasterize punkSans 100% natively in pure punk!
+    let mut body_a = vec_new()
+    let mut body_w = vec_new()
+    let mut head_a = vec_new()
+    let mut head_w = vec_new()
+    punk_font_build(&mut body_a, &mut body_w, &mut head_a, &mut head_w)
+
+    // Allocate 29MB RAM framebuffer once (covers up to 2560x1440 2K dynamically!)
+    let mut fb = vec_filled(3686400, rgb(255, 255, 255))
+
+    let mut cur_url = bytes("https://www.google.es")
+    let mut prev_url = bytes("https://en.wikipedia.org/wiki/Linux")
+    let mut next_url = bytes("https://html.duckduckgo.com/html/")
+    let mut page_title = vec_new()
+    let mut doc_chars = vec_new()
+    let mut tok_starts = vec_new()
+    let mut tok_lens = vec_new()
+    let mut tok_kinds = vec_new()
+    let mut tok_links = vec_new()
+    let mut tok_cols = vec_new()
+    let mut tok_aligns = vec_new()
+    let mut css_sheet = vec_filled(6, -1)
+    let mut link_chars = vec_new()
+    let mut link_starts = vec_new()
+    let mut link_lens = vec_new()
+    let mut img_pix = vec_new()
+    let mut img_pstarts = vec_new()
+    let mut img_ws = vec_new()
+    let mut img_hs = vec_new()
+    let mut form_action = vec_new()
+    let mut form_param = vec_new()
+    let mut input_buf = vec_new()
+    let mut input_box = vec_filled(4, -1)
+    let mut hit_x0 = vec_new()
+    let mut hit_y0 = vec_new()
+    let mut hit_x1 = vec_new()
+    let mut hit_y1 = vec_new()
+    let mut hit_lid = vec_new()
+
+    let mut scroll_px = 0
+    let mut doc_h = 500
+    let mut url_focus = 0
+    let mut input_focus = 0
+    let mut dark_mode = 0
+    let mut fetched_bytes = 0
+    let mut need_fetch = 1
+    let mut dirty = 1
+
+    while true {
+        if need_fetch == 1 {
+            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 1, dark_mode, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
+            fetched_bytes = load_live_url(&cur_url, &mut page_title, &mut doc_chars, &mut tok_starts, &mut tok_lens, &mut tok_kinds, &mut tok_links, &mut tok_cols, &mut tok_aligns, &mut link_chars, &mut link_starts, &mut link_lens, &mut img_pix, &mut img_pstarts, &mut img_ws, &mut img_hs, &mut form_action, &mut form_param, &mut css_sheet)
+            vec_clear(&mut input_buf)
+            input_focus = 0
+            scroll_px = 0
+            need_fetch = 0
+            dirty = 1
+        }
+        if dirty == 1 {
+            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 0, dark_mode, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
+            dirty = 0
+        }
+
+        // BLOCKING X11 read -> 0.0% CPU at idle!
+        let b0 = sys_read_byte(fd)
+        if b0 < 0 { break }
+        let mut ev = vec_new()
+        vec_push(&mut ev, b0)
+        for _ in 1..32 {
+            let b = sys_read_byte(fd)
+            if b < 0 { return 0 }
+            vec_push(&mut ev, b)
+        }
+        let etype = vec_get(&ev, 0) & 127
+        if etype == 12 {
+            x_copy_area(fd, pix, win, gc, win_w, win_h)
+        } else if etype == 22 {
+            // ConfigureNotify: exact X11 offsets are width=[20..21], height=[22..23]!
+            let nw = r_u16_le(&ev, 20)
+            let nh = r_u16_le(&ev, 22)
+            if nw >= 400 && nh >= 300 && nw * nh <= 3686400 && (nw != win_w || nh != win_h) {
+                win_w = nw
+                win_h = nh
+                x_free_pixmap(fd, pix)
+                pix = next_rid
+                next_rid += 1
+                x_create_pixmap(fd, root_depth, pix, win, win_w, win_h)
+                dirty = 1
+            }
+        } else if etype == 4 {
+            let btn = vec_get(&ev, 1)
+            let mx = r_u16_le(&ev, 24)
+            let my = r_u16_le(&ev, 26)
+            if btn == 4 {
+                if scroll_px > 0 { scroll_px -= 54  if scroll_px < 0 { scroll_px = 0 }  dirty = 1 }
+            } else if btn == 5 {
+                let max_s = doc_h - (win_h - 180)
+                if max_s > 0 && scroll_px < max_s { scroll_px += 54  if scroll_px > max_s { scroll_px = max_s }  dirty = 1 }
+            } else {
+                url_focus = 0
+                input_focus = 0
+                if my >= 6 && my <= 34 && mx >= win_w - 116 && mx <= win_w - 14 {
+                    dark_mode = 1 - dark_mode
+                    dirty = 1
+                } else if my >= 44 && my <= 76 {
+                    if mx >= 14 && mx <= 44 {
+                        let mut tmp = vec_new()
+                        copy_vec(&mut tmp, &cur_url)
+                        copy_vec(&mut cur_url, &prev_url)
+                        copy_vec(&mut next_url, &tmp)
+                        need_fetch = 1
+                    } else if mx >= 48 && mx <= 78 {
+                        copy_vec(&mut prev_url, &cur_url)
+                        copy_vec(&mut cur_url, &next_url)
+                        need_fetch = 1
+                    } else if mx >= 82 && mx <= 112 {
+                        need_fetch = 1
+                    } else if mx >= 122 && mx <= win_w - 74 {
+                        url_focus = 1
+                        vec_clear(&mut cur_url)
+                        dirty = 1
+                    } else if mx >= win_w - 64 && mx <= win_w - 14 {
+                        need_fetch = 1
+                    }
+                } else if my >= 82 && my <= 110 {
+                    for i in 0..5 {
+                        let bx = 14 + i * 144
+                        if mx >= bx && mx <= bx + 134 {
+                            copy_vec(&mut prev_url, &cur_url)
+                            if i == 0      { let u = bytes("https://en.wikipedia.org/wiki/Linux")  copy_vec(&mut cur_url, &u) }
+                            else if i == 1 { let u = bytes("https://www.google.es")  copy_vec(&mut cur_url, &u) }
+                            else if i == 2 { let u = bytes("https://html.duckduckgo.com/html/")  copy_vec(&mut cur_url, &u) }
+                            else if i == 3 { let u = bytes("https://news.ycombinator.com")  copy_vec(&mut cur_url, &u) }
+                            else           { let u = bytes("https://github.com/punklang-dev/punk")  copy_vec(&mut cur_url, &u) }
+                            need_fetch = 1
+                        }
+                    }
+                } else if input_box[0] >= 0 && mx >= input_box[0] && mx <= input_box[2] && my >= input_box[1] && my <= input_box[3] {
+                    // Clicked inside on-page Search Box or Search Button!
+                    if mx >= input_box[0] + 425 && vec_len(&input_buf) > 0 {
+                        let mut surl = vec_new()
+                        build_search_url(&cur_url, &form_action, &form_param, &input_buf, &mut surl)
+                        copy_vec(&mut prev_url, &cur_url)
+                        copy_vec(&mut cur_url, &surl)
+                        need_fetch = 1
+                    } else {
+                        input_focus = 1
+                        dirty = 1
+                    }
+                } else if my >= 114 && my <= win_h - 28 {
+                    let nh = vec_len(&hit_lid)
+                    let mut h = 0
+                    while h < nh {
+                        if mx >= hit_x0[h] && mx <= hit_x1[h] && my >= hit_y0[h] && my <= hit_y1[h] {
+                            let lid = hit_lid[h]
+                            let mut target = vec_new()
+                            resolve_url(&cur_url, &link_chars, link_starts[lid], link_lens[lid], &mut target)
+                            copy_vec(&mut prev_url, &cur_url)
+                            copy_vec(&mut cur_url, &target)
+                            need_fetch = 1
+                            break
+                        }
+                        h += 1
+                    }
+                }
+            }
+        } else if etype == 2 {
+            let kc = vec_get(&ev, 1)
+            let state = r_u16_le(&ev, 28)
+            let shift = state & 1
+            let ch = keycode_to_ascii(kc, shift)
+            if ch == 27 { break }
+            if url_focus == 1 {
+                if ch == 13 {
+                    url_focus = 0
+                    need_fetch = 1
+                } else if ch == 8 {
+                    if vec_len(&cur_url) > 0 { let _p = vec_pop(&mut cur_url) }
+                    dirty = 1
+                } else if ch >= 32 && ch <= 126 && vec_len(&cur_url) < 108 {
+                    vec_push(&mut cur_url, ch)
+                    dirty = 1
+                }
+            } else if input_focus == 1 {
+                if ch == 13 && vec_len(&input_buf) > 0 {
+                    let mut surl = vec_new()
+                    build_search_url(&cur_url, &form_action, &form_param, &input_buf, &mut surl)
+                    copy_vec(&mut prev_url, &cur_url)
+                    copy_vec(&mut cur_url, &surl)
+                    input_focus = 0
+                    need_fetch = 1
+                } else if ch == 8 {
+                    if vec_len(&input_buf) > 0 { let _p = vec_pop(&mut input_buf) }
+                    dirty = 1
+                } else if ch >= 32 && ch <= 126 && vec_len(&input_buf) < 64 {
+                    vec_push(&mut input_buf, ch)
+                    dirty = 1
+                }
+            } else if ch == 201 {
+                if scroll_px > 0 { scroll_px -= 36  if scroll_px < 0 { scroll_px = 0 }  dirty = 1 }
+            } else if ch == 202 {
+                let max_s = doc_h - (win_h - 180)
+                if max_s > 0 && scroll_px < max_s { scroll_px += 36  dirty = 1 }
+            } else if ch == 203 {
+                scroll_px -= 360  if scroll_px < 0 { scroll_px = 0 }  dirty = 1
+            } else if ch == 204 {
+                let max_s = doc_h - (win_h - 180)
+                if max_s > 0 { scroll_px += 360  if scroll_px > max_s { scroll_px = max_s }  dirty = 1 }
+            }
+        }
+    }
+    sys_close(fd)
+    return 0
+}

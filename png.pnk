@@ -1,0 +1,350 @@
+// ============================================================================
+// browser/png.pnk — 100% Native PNG + RFC 1950/1951 DEFLATE Decoder in punk
+// ZERO libpng, ZERO zlib, ZERO libc!
+// Supports: Color types 0 (Gray), 2 (RGB), 3 (Indexed PLTE+tRNS), 4 (GrayA), 6 (RGBA)
+//           All 3 DEFLATE block types (Stored, Fixed Huffman, Dynamic Huffman)
+//           All 5 PNG scanline filters (None, Sub, Up, Average, Paeth)
+// ============================================================================
+
+fn png_u32_be(d: &VecI64, off: i64) -> i64 {
+    return ((d[off] & 255) << 24) | ((d[off + 1] & 255) << 16) | ((d[off + 2] & 255) << 8) | (d[off + 3] & 255)
+}
+
+fn png_paeth(a: i64, b: i64, c: i64) -> i64 {
+    let p = a + b - c
+    let mut pa = p - a  if pa < 0 { pa = 0 - pa }
+    let mut pb = p - b  if pb < 0 { pb = 0 - pb }
+    let mut pc = p - c  if pc < 0 { pc = 0 - pc }
+    if pa <= pb && pa <= pc { return a }
+    if pb <= pc { return b }
+    return c
+}
+
+// Bitstream state: bs[0]=byte_pos, bs[1]=bit_buf, bs[2]=bit_cnt, bs[3]=data_len
+fn bs_read_bits(data: &VecI64, bs: &mut VecI64, nbits: i64) -> i64 {
+    while bs[2] < nbits {
+        if bs[0] >= bs[3] { return 0 }
+        bs[1] = bs[1] | ((data[bs[0]] & 255) << bs[2])
+        bs[0] = bs[0] + 1
+        bs[2] = bs[2] + 8
+    }
+    let val = bs[1] & ((1 << nbits) - 1)
+    bs[1] = bs[1] >> nbits
+    bs[2] = bs[2] - nbits
+    return val
+}
+
+fn bs_align(bs: &mut VecI64) -> void {
+    let drop = bs[2] & 7
+    bs[1] = bs[1] >> drop
+    bs[2] = bs[2] - drop
+}
+
+// Canonical Huffman table: counts[0..16], syms[0..nsym]
+fn huff_build(lens: &VecI64, nsym: i64, counts: &mut VecI64, syms: &mut VecI64) -> void {
+    for i in 0..16 { counts[i] = 0 }
+    for i in 0..nsym {
+        let l = lens[i]
+        if l > 0 && l < 16 { counts[l] = counts[l] + 1 }
+    }
+    let mut offs = vec_filled(16, 0)
+    let mut sum = 0
+    let mut i = 1
+    while i < 16 {
+        offs[i] = sum
+        sum += counts[i]
+        i += 1
+    }
+    for i in 0..nsym {
+        let l = lens[i]
+        if l > 0 && l < 16 {
+            syms[offs[l]] = i
+            offs[l] = offs[l] + 1
+        }
+    }
+}
+
+fn huff_decode(data: &VecI64, bs: &mut VecI64, counts: &VecI64, syms: &VecI64) -> i64 {
+    let mut code = 0
+    let mut first = 0
+    let mut index = 0
+    let mut len = 1
+    while len < 16 {
+        code = (code << 1) | bs_read_bits(data, bs, 1)
+        let cnt = counts[len]
+        if code - cnt < first {
+            return syms[index + (code - first)]
+        }
+        index += cnt
+        first = (first + cnt) << 1
+        len += 1
+    }
+    return -1
+}
+
+fn len_base(i: i64) -> i64 {
+    if i == 0  { return 3 }   if i == 1  { return 4 }   if i == 2  { return 5 }   if i == 3  { return 6 }
+    if i == 4  { return 7 }   if i == 5  { return 8 }   if i == 6  { return 9 }   if i == 7  { return 10 }
+    if i == 8  { return 11 }  if i == 9  { return 13 }  if i == 10 { return 15 }  if i == 11 { return 17 }
+    if i == 12 { return 19 }  if i == 13 { return 23 }  if i == 14 { return 27 }  if i == 15 { return 31 }
+    if i == 16 { return 35 }  if i == 17 { return 43 }  if i == 18 { return 51 }  if i == 19 { return 59 }
+    if i == 20 { return 67 }  if i == 21 { return 83 }  if i == 22 { return 99 }  if i == 23 { return 115 }
+    if i == 24 { return 131 } if i == 25 { return 163 } if i == 26 { return 195 } if i == 27 { return 227 }
+    return 258
+}
+
+fn len_extra(i: i64) -> i64 {
+    if i < 8 || i == 28 { return 0 }
+    return (i - 4) / 4
+}
+
+fn dist_base(i: i64) -> i64 {
+    if i == 0  { return 1 }    if i == 1  { return 2 }    if i == 2  { return 3 }    if i == 3  { return 4 }
+    if i == 4  { return 5 }    if i == 5  { return 7 }    if i == 6  { return 9 }    if i == 7  { return 13 }
+    if i == 8  { return 17 }   if i == 9  { return 25 }   if i == 10 { return 33 }   if i == 11 { return 49 }
+    if i == 12 { return 65 }   if i == 13 { return 97 }   if i == 14 { return 129 }  if i == 15 { return 193 }
+    if i == 16 { return 257 }  if i == 17 { return 385 }  if i == 18 { return 513 }  if i == 19 { return 769 }
+    if i == 20 { return 1025 } if i == 21 { return 1537 } if i == 22 { return 2049 } if i == 23 { return 3073 }
+    if i == 24 { return 4097 } if i == 25 { return 6145 } if i == 26 { return 8193 } if i == 27 { return 12289 }
+    if i == 28 { return 16385 } return 24577
+}
+
+fn dist_extra(i: i64) -> i64 {
+    if i < 4 { return 0 }
+    return (i - 2) / 2
+}
+
+fn cl_order(i: i64) -> i64 {
+    if i == 0  { return 16 } if i == 1  { return 17 } if i == 2  { return 18 } if i == 3  { return 0 }
+    if i == 4  { return 8 }  if i == 5  { return 7 }  if i == 6  { return 9 }  if i == 7  { return 6 }
+    if i == 8  { return 10 } if i == 9  { return 5 }  if i == 10 { return 11 } if i == 11 { return 4 }
+    if i == 12 { return 12 } if i == 13 { return 3 }  if i == 14 { return 13 } if i == 15 { return 2 }
+    if i == 16 { return 14 } if i == 17 { return 1 }  return 15
+}
+
+// RFC 1950 zlib + RFC 1951 DEFLATE decompressor
+fn zlib_inflate(zdata: &VecI64, out: &mut VecI64, max_out: i64) -> i64 {
+    vec_clear(out)
+    let zlen = vec_len(zdata)
+    if zlen < 6 { return -1 }
+    // Skip 2-byte zlib header (CMF + FLG; if FDICT bit set, skip 4 more)
+    let mut start = 2
+    if (zdata[1] & 32) != 0 { start = 6 }
+
+    let mut bs = vec_filled(4, 0)
+    bs[0] = start
+    bs[3] = zlen
+
+    let mut lit_cnt = vec_filled(16, 0)
+    let mut lit_sym = vec_filled(320, 0)
+    let mut dst_cnt = vec_filled(16, 0)
+    let mut dst_sym = vec_filled(64, 0)
+    let mut cl_cnt  = vec_filled(16, 0)
+    let mut cl_sym  = vec_filled(32, 0)
+
+    let mut bfinal = 0
+    while bfinal == 0 {
+        bfinal = bs_read_bits(zdata, &mut bs, 1)
+        let btype = bs_read_bits(zdata, &mut bs, 2)
+        if btype == 0 {
+            // Stored uncompressed block
+            bs_align(&mut bs)
+            let blen = bs_read_bits(zdata, &mut bs, 16)
+            let _nlen = bs_read_bits(zdata, &mut bs, 16)
+            for _ in 0..blen {
+                if vec_len(out) >= max_out { return -2 }
+                vec_push(out, bs_read_bits(zdata, &mut bs, 8))
+            }
+        } else if btype == 1 || btype == 2 {
+            if btype == 1 {
+                // Fixed Huffman tables
+                let mut ll = vec_filled(288, 8)
+                let mut fi = 144
+                while fi < 256 { ll[fi] = 9  fi += 1 }
+                fi = 256
+                while fi < 280 { ll[fi] = 7  fi += 1 }
+                huff_build(&ll, 288, &mut lit_cnt, &mut lit_sym)
+                let dl = vec_filled(32, 5)
+                huff_build(&dl, 32, &mut dst_cnt, &mut dst_sym)
+            } else {
+                // Dynamic Huffman tables
+                let hlit  = bs_read_bits(zdata, &mut bs, 5) + 257
+                let hdist = bs_read_bits(zdata, &mut bs, 5) + 1
+                let hclen = bs_read_bits(zdata, &mut bs, 4) + 4
+                let mut cl_lens = vec_filled(19, 0)
+                for i in 0..hclen {
+                    cl_lens[cl_order(i)] = bs_read_bits(zdata, &mut bs, 3)
+                }
+                huff_build(&cl_lens, 19, &mut cl_cnt, &mut cl_sym)
+
+                let total_codes = hlit + hdist
+                let mut all_lens = vec_filled(330, 0)
+                let mut ci = 0
+                while ci < total_codes {
+                    let sym = huff_decode(zdata, &mut bs, &cl_cnt, &cl_sym)
+                    if sym < 0 { return -3 }
+                    if sym < 16 {
+                        all_lens[ci] = sym
+                        ci += 1
+                    } else if sym == 16 {
+                        let rep = bs_read_bits(zdata, &mut bs, 2) + 3
+                        let mut prev = 0
+                        if ci > 0 { prev = all_lens[ci - 1] }
+                        for _ in 0..rep { if ci < total_codes { all_lens[ci] = prev  ci += 1 } }
+                    } else if sym == 17 {
+                        let rep = bs_read_bits(zdata, &mut bs, 3) + 3
+                        for _ in 0..rep { if ci < total_codes { all_lens[ci] = 0  ci += 1 } }
+                    } else {
+                        let rep = bs_read_bits(zdata, &mut bs, 7) + 11
+                        for _ in 0..rep { if ci < total_codes { all_lens[ci] = 0  ci += 1 } }
+                    }
+                }
+                let mut ll = vec_filled(288, 0)
+                for i in 0..hlit { ll[i] = all_lens[i] }
+                let mut dl = vec_filled(32, 0)
+                for i in 0..hdist { dl[i] = all_lens[hlit + i] }
+                huff_build(&ll, hlit, &mut lit_cnt, &mut lit_sym)
+                huff_build(&dl, hdist, &mut dst_cnt, &mut dst_sym)
+            }
+
+            // Decode symbols until EOB (256)
+            while true {
+                let sym = huff_decode(zdata, &mut bs, &lit_cnt, &lit_sym)
+                if sym < 0 { return -4 }
+                if sym == 256 { break }
+                if sym < 256 {
+                    if vec_len(out) >= max_out { return -2 }
+                    vec_push(out, sym)
+                } else {
+                    let li = sym - 257
+                    let length = len_base(li) + bs_read_bits(zdata, &mut bs, len_extra(li))
+                    let dsym = huff_decode(zdata, &mut bs, &dst_cnt, &dst_sym)
+                    if dsym < 0 { return -5 }
+                    let dist = dist_base(dsym) + bs_read_bits(zdata, &mut bs, dist_extra(dsym))
+                    for _ in 0..length {
+                        let olen = vec_len(out)
+                        if olen >= max_out || dist > olen { return -6 }
+                        vec_push(out, out[olen - dist])
+                    }
+                }
+            }
+        } else {
+            return -7
+        }
+    }
+    return vec_len(out)
+}
+
+// Decode a PNG byte buffer into ARGB pixels (0xAARRGGBB).
+// Writes meta[0]=width, meta[1]=height. Returns 0 on success, <0 on error.
+fn png_decode(raw: &VecI64, pixels: &mut VecI64, meta: &mut VecI64) -> i64 {
+    vec_clear(pixels)
+    let n = vec_len(raw)
+    if n < 33 { return -1 }
+    if raw[0] != 137 || raw[1] != 80 || raw[2] != 78 || raw[3] != 71 { return -2 }
+
+    let mut w = 0
+    let mut h = 0
+    let mut depth = 0
+    let mut ctype = 0
+    let mut plte = vec_new()
+    let mut trns = vec_new()
+    let mut idat = vec_new()
+
+    let mut pos = 8
+    while pos + 12 <= n {
+        let clen = png_u32_be(raw, pos)
+        let t0 = raw[pos + 4]  let t1 = raw[pos + 5]  let t2 = raw[pos + 6]  let t3 = raw[pos + 7]
+        let dpos = pos + 8
+        if dpos + clen + 4 > n { break }
+        if t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 {
+            // IHDR
+            w = png_u32_be(raw, dpos)
+            h = png_u32_be(raw, dpos + 4)
+            depth = raw[dpos + 8]
+            ctype = raw[dpos + 9]
+            if w <= 0 || h <= 0 || w > 1600 || h > 1600 || depth != 8 { return -3 }
+        } else if t0 == 80 && t1 == 76 && t2 == 84 && t3 == 69 {
+            // PLTE
+            let mut k = 0
+            while k < clen { vec_push(&mut plte, raw[dpos + k])  k += 1 }
+        } else if t0 == 116 && t1 == 82 && t2 == 78 && t3 == 83 {
+            // tRNS
+            let mut k = 0
+            while k < clen { vec_push(&mut trns, raw[dpos + k])  k += 1 }
+        } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 {
+            // IDAT
+            let mut k = 0
+            while k < clen { vec_push(&mut idat, raw[dpos + k])  k += 1 }
+        } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 {
+            break
+        }
+        pos = dpos + clen + 4
+    }
+
+    if w <= 0 || h <= 0 || vec_len(&idat) == 0 { return -4 }
+    let mut bpp = 4
+    if ctype == 0 || ctype == 3 { bpp = 1 }
+    else if ctype == 4 { bpp = 2 }
+    else if ctype == 2 { bpp = 3 }
+    else if ctype == 6 { bpp = 4 }
+    else { return -5 }
+
+    let stride = w * bpp
+    let need = h * (stride + 1)
+    let mut zout = vec_new()
+    let inf_r = zlib_inflate(&idat, &mut zout, need + 64)
+    if inf_r < need { return -6 }
+
+    // Unfilter scanlines in-place into prev/cur rows
+    let mut prev = vec_filled(stride, 0)
+    let mut cur  = vec_filled(stride, 0)
+    let mut y = 0
+    while y < h {
+        let rbase = y * (stride + 1)
+        let ftype = zout[rbase]
+        let mut x = 0
+        while x < stride {
+            let xbyte = zout[rbase + 1 + x]
+            let mut a = 0
+            let mut c = 0
+            if x >= bpp { a = cur[x - bpp]  c = prev[x - bpp] }
+            let b = prev[x]
+            let mut val = xbyte
+            if ftype == 1 { val = (xbyte + a) & 255 }
+            else if ftype == 2 { val = (xbyte + b) & 255 }
+            else if ftype == 3 { val = (xbyte + ((a + b) >> 1)) & 255 }
+            else if ftype == 4 { val = (xbyte + png_paeth(a, b, c)) & 255 }
+            cur[x] = val
+            x += 1
+        }
+        // Convert scanline to 0xAARRGGBB
+        let mut px = 0
+        while px < w {
+            let mut r = 0  let mut g = 0  let mut b = 0  let mut a = 255
+            if ctype == 6 {
+                r = cur[px * 4]  g = cur[px * 4 + 1]  b = cur[px * 4 + 2]  a = cur[px * 4 + 3]
+            } else if ctype == 2 {
+                r = cur[px * 3]  g = cur[px * 3 + 1]  b = cur[px * 3 + 2]
+            } else if ctype == 0 {
+                r = cur[px]  g = r  b = r
+            } else if ctype == 4 {
+                r = cur[px * 2]  g = r  b = r  a = cur[px * 2 + 1]
+            } else if ctype == 3 {
+                let idx = cur[px]
+                if idx * 3 + 2 < vec_len(&plte) {
+                    r = plte[idx * 3]  g = plte[idx * 3 + 1]  b = plte[idx * 3 + 2]
+                }
+                if idx < vec_len(&trns) { a = trns[idx] }
+            }
+            vec_push(pixels, (a << 24) | (r << 16) | (g << 8) | b)
+            px += 1
+        }
+        for i in 0..stride { prev[i] = cur[i] }
+        y += 1
+    }
+
+    meta[0] = w
+    meta[1] = h
+    return 0
+}
