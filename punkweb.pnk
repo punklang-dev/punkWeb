@@ -13,6 +13,7 @@ import "font.pnk"
 import "net.pnk"
 import "png.pnk"
 import "css.pnk"
+import "jpeg.pnk"
 
 fn rgb(r: i64, g: i64, b: i64) -> i64 {
     return ((r & 255) << 16) | ((g & 255) << 8) | (b & 255)
@@ -332,12 +333,16 @@ fn extract_attr(raw: &VecI64, tag_start: i64, tag_end: i64, attr: &VecI64, out: 
     return 0
 }
 
-fn has_png_ext(url: &VecI64) -> i64 {
+fn has_img_ext(url: &VecI64) -> i64 {
     let n = vec_len(url)
     let mut i = 0
     while i + 3 < n {
-        if url[i] == 46 && to_lower(url[i + 1]) == 112 && to_lower(url[i + 2]) == 110 && to_lower(url[i + 3]) == 103 {
-            return 1
+        if url[i] == 46 {
+            let a = to_lower(url[i + 1])
+            let b = to_lower(url[i + 2])
+            let c = to_lower(url[i + 3])
+            if a == 112 && b == 110 && c == 103 { return 1 } // .png
+            if a == 106 && b == 112 && (c == 103 || c == 101) { return 2 } // .jpg / .jpeg
         }
         i += 1
     }
@@ -542,7 +547,7 @@ fn parse_html_inline(raw: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI
                 }
                 if is_close == 0 && tag_is3(raw, tp, 105, 109, 103) == 1 && vec_len(img_starts) < 4 {
                     // <img src="...png"> -> queue native PNG image!
-                    if extract_attr(raw, tp, tend, &a_src, &mut aval) > 0 && has_png_ext(&aval) == 1 {
+                    if extract_attr(raw, tp, tend, &a_src, &mut aval) > 0 && has_img_ext(&aval) > 0 {
                         let iid = vec_len(img_starts)
                         let ist = vec_len(img_chars)
                         for k in 0..vec_len(&aval) { vec_push(img_chars, aval[k]) }
@@ -715,7 +720,26 @@ fn load_live_url(url: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI64, 
     let mut img_lens = vec_new()
     parse_html_inline(&raw, page_title, doc_chars, tok_starts, tok_lens, tok_kinds, tok_links, tok_cols, tok_aligns, link_chars, link_starts, link_lens, &mut img_chars, &mut img_starts, &mut img_lens, form_action, form_param, css_sheet)
 
-    // Download & decode up to 4 real PNG images natively via TLS 1.3 + png_decode!
+    // Fetch external <link rel="stylesheet" href="...css"> natively over TLS 1.3!
+    let lp_pat = bytes("rel=\"stylesheet\"")
+    let lp_pos = find_substr(&raw, &lp_pat)
+    if lp_pos >= 0 {
+        let mut ls = lp_pos
+        while ls > 0 && raw[ls] != 60 { ls -= 1 }
+        let mut le = lp_pos
+        while le < vec_len(&raw) && raw[le] != 62 { le += 1 }
+        let a_hr = bytes("href")
+        let mut css_href = vec_new()
+        if extract_attr(&raw, ls, le, &a_hr, &mut css_href) > 0 {
+            let mut css_url = vec_new()
+            resolve_url(url, &css_href, 0, vec_len(&css_href), &mut css_url)
+            let mut css_raw = vec_new()
+            let cn = punk_fetch_url(&css_url, &mut css_raw)
+            if cn > 0 { css_parse_sheet(&css_raw, 0, cn, css_sheet) }
+        }
+    }
+
+    // Download & decode up to 4 real PNG/JPEG images natively via TLS 1.3!
     let nimg = vec_len(&img_starts)
     let mut ii = 0
     while ii < nimg {
@@ -729,7 +753,10 @@ fn load_live_url(url: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI64, 
         if in_b > 33 {
             let mut dec = vec_new()
             let mut meta = vec_filled(2, 0)
-            if png_decode(&iraw, &mut dec, &mut meta) == 0 {
+            let mut ok_d = -1
+            if iraw[0] == 137 && iraw[1] == 80 { ok_d = png_decode(&iraw, &mut dec, &mut meta) }
+            else if iraw[0] == 255 && iraw[1] == 216 { ok_d = jpeg_decode(&iraw, &mut dec, &mut meta) }
+            if ok_d == 0 {
                 iw = meta[0]
                 ih = meta[1]
                 for k in 0..vec_len(&dec) { vec_push(img_pix, dec[k]) }
@@ -820,7 +847,7 @@ fn keycode_to_ascii(kc: i64, shift: i64) -> i64 {
     return 0
 }
 
-fn render_browser(fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64, fd: i64, pix: i64, win: i64, gc: i64, cur_url: &VecI64, url_focus: i64, page_title: &VecI64, doc_chars: &VecI64, tok_starts: &VecI64, tok_lens: &VecI64, tok_kinds: &VecI64, tok_links: &VecI64, tok_cols: &VecI64, tok_aligns: &VecI64, css_sheet: &VecI64, link_count: i64, img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64, input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64, scroll_px: i64, fetched_bytes: i64, loading: i64, dark_mode: i64, hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_lid: &mut VecI64) -> i64 {
+fn render_browser(fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64, fd: i64, pix: i64, win: i64, gc: i64, cur_url: &VecI64, url_focus: i64, page_title: &VecI64, doc_chars: &VecI64, tok_starts: &VecI64, tok_lens: &VecI64, tok_kinds: &VecI64, tok_links: &VecI64, tok_cols: &VecI64, tok_aligns: &VecI64, css_sheet: &VecI64, link_count: i64, img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64, input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64, scroll_px: i64, fetched_bytes: i64, loading: i64, dark_mode: i64, cur_tab: i64, tab_cnt: i64, hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_lid: &mut VecI64) -> i64 {
     vec_clear(hit_x0)
     vec_clear(hit_y0)
     vec_clear(hit_x1)
@@ -869,19 +896,42 @@ fn render_browser(fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w
     fb_rect(fb, fb_w, fb_h, 0, 0, fb_w, fb_h, c_canvas)
     fb_rect(fb, fb_w, fb_h, 0, 112, fb_w, vp_y1 - 110, c_page)
 
-    // Top Tab Strip
+    // Chrome-style Multi-Tab Strip (up to 4 tabs + '+' new tab button!)
     fb_rect(fb, fb_w, fb_h, 0, 0, fb_w, 38, c_chrome)
     fb_rect(fb, fb_w, fb_h, 0, 37, fb_w, 1, c_border)
-    fb_rrect(fb, fb_w, fb_h, 12, 6, 440, 32, c_tab)
-    fb_rect(fb, fb_w, fb_h, 20, 6, 424, 2, rgb(37, 99, 235))
-    if loading == 1 {
-        let t_ld = bytes("Native TLS 1.3 handshake + loading...")
-        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 26, 13, &t_ld, 1, rgb(217, 119, 6))
-    } else if vec_len(page_title) > 0 {
-        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 26, 13, page_title, 1, c_head)
-    } else {
-        let t_def = bytes("punkWeb 0.6 - 100% Native")
-        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 26, 13, &t_def, 1, c_head)
+    let mut ti = 0
+    while ti < tab_cnt {
+        let tx = 10 + ti * 188
+        if ti == cur_tab {
+            fb_rrect(fb, fb_w, fb_h, tx, 6, 182, 32, c_tab)
+            fb_rect(fb, fb_w, fb_h, tx + 8, 6, 166, 2, rgb(37, 99, 235))
+            if loading == 1 {
+                let t_ld = bytes("Loading...")
+                let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, &t_ld, 1, rgb(217, 119, 6))
+            } else if vec_len(page_title) > 0 {
+                let mut tlim = vec_len(page_title)
+                if tlim > 19 { tlim = 19 }
+                let _w = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, page_title, 0, tlim, 1, c_head, 0, fb_h)
+            } else {
+                let t_def = bytes("New Tab")
+                let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, &t_def, 1, c_head)
+            }
+        } else {
+            fb_rrect(fb, fb_w, fb_h, tx, 8, 182, 28, c_btn)
+            let t_lbl = bytes("Tab ")
+            let lw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, &t_lbl, 0, c_muted)
+            let _nw = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, tx + 12 + lw, 13, ti + 1, c_muted)
+        }
+        // Close 'x' button if more than 1 tab
+        if tab_cnt > 1 {
+            let _xw = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 164, 12, 120, c_muted, 0, fb_h)
+        }
+        ti += 1
+    }
+    if tab_cnt < 4 {
+        let px = 10 + tab_cnt * 188 + 4
+        fb_rrect(fb, fb_w, fb_h, px, 8, 28, 26, c_btn)
+        let _pw = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, px + 9, 11, 43, c_head, 0, fb_h)
     }
 
     // Light/Dark Mode toggle button
@@ -1181,7 +1231,7 @@ fn main() -> i64 {
     w_u32(fd, rgb(255, 255, 255))
     w_u32(fd, 163845)
 
-    let wtitle = bytes("punkWeb 0.8 ")
+    let wtitle = bytes("punkWeb 0.9 ")
     sys_write_byte(fd, 18)
     sys_write_byte(fd, 0)
     w_u16(fd, 9)
@@ -1253,13 +1303,19 @@ fn main() -> i64 {
     let mut url_focus = 0
     let mut input_focus = 0
     let mut dark_mode = 0
+    let mut cur_tab = 0
+    let mut tab_cnt = 1
+    let mut tab0_u = bytes("https://www.google.es")
+    let mut tab1_u = bytes("https://en.wikipedia.org/wiki/Linux")
+    let mut tab2_u = bytes("https://news.ycombinator.com")
+    let mut tab3_u = bytes("https://github.com/punklang-dev/punk")
     let mut fetched_bytes = 0
     let mut need_fetch = 1
     let mut dirty = 1
 
     while true {
         if need_fetch == 1 {
-            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 1, dark_mode, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
+            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 1, dark_mode, cur_tab, tab_cnt, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
             fetched_bytes = load_live_url(&cur_url, &mut page_title, &mut doc_chars, &mut tok_starts, &mut tok_lens, &mut tok_kinds, &mut tok_links, &mut tok_cols, &mut tok_aligns, &mut link_chars, &mut link_starts, &mut link_lens, &mut img_pix, &mut img_pstarts, &mut img_ws, &mut img_hs, &mut form_action, &mut form_param, &mut css_sheet)
             vec_clear(&mut input_buf)
             input_focus = 0
@@ -1268,7 +1324,7 @@ fn main() -> i64 {
             dirty = 1
         }
         if dirty == 1 {
-            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 0, dark_mode, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
+            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 0, dark_mode, cur_tab, tab_cnt, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
             dirty = 0
         }
 
@@ -1310,9 +1366,43 @@ fn main() -> i64 {
             } else {
                 url_focus = 0
                 input_focus = 0
-                if my >= 6 && my <= 34 && mx >= win_w - 116 && mx <= win_w - 14 {
+                if my >= 6 && my <= 36 && mx >= win_w - 116 && mx <= win_w - 14 {
                     dark_mode = 1 - dark_mode
                     dirty = 1
+                } else if my >= 6 && my <= 36 && mx >= 10 && mx <= 10 + 4 * 188 + 40 {
+                    // Save current tab URL first
+                    if cur_tab == 0 { copy_vec(&mut tab0_u, &cur_url) }
+                    else if cur_tab == 1 { copy_vec(&mut tab1_u, &cur_url) }
+                    else if cur_tab == 2 { copy_vec(&mut tab2_u, &cur_url) }
+                    else { copy_vec(&mut tab3_u, &cur_url) }
+
+                    let plus_x = 10 + tab_cnt * 188 + 4
+                    if tab_cnt < 4 && mx >= plus_x && mx <= plus_x + 30 {
+                        // Open new tab!
+                        cur_tab = tab_cnt
+                        tab_cnt += 1
+                        if cur_tab == 1 { copy_vec(&mut cur_url, &tab1_u) }
+                        else if cur_tab == 2 { copy_vec(&mut cur_url, &tab2_u) }
+                        else { copy_vec(&mut cur_url, &tab3_u) }
+                        need_fetch = 1
+                    } else {
+                        let clicked_t = (mx - 10) / 188
+                        if clicked_t >= 0 && clicked_t < tab_cnt {
+                            let rel_x = (mx - 10) - clicked_t * 188
+                            if tab_cnt > 1 && rel_x >= 158 {
+                                // Close tab
+                                tab_cnt -= 1
+                                if cur_tab >= tab_cnt { cur_tab = tab_cnt - 1 }
+                            } else {
+                                cur_tab = clicked_t
+                            }
+                            if cur_tab == 0 { copy_vec(&mut cur_url, &tab0_u) }
+                            else if cur_tab == 1 { copy_vec(&mut cur_url, &tab1_u) }
+                            else if cur_tab == 2 { copy_vec(&mut cur_url, &tab2_u) }
+                            else { copy_vec(&mut cur_url, &tab3_u) }
+                            need_fetch = 1
+                        }
+                    }
                 } else if my >= 44 && my <= 76 {
                     if mx >= 14 && mx <= 44 {
                         let mut tmp = vec_new()

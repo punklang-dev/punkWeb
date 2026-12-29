@@ -1,29 +1,25 @@
-# punkWeb 0.8
+# punkWeb
 
-A **188 KB static, zero-dependency native Linux web browser** written in **100% pure [punk](https://github.com/punklang-dev/punk)**.
+**punkWeb 0.9** — A 100% native, zero-dependency Linux desktop web browser written from scratch in [**punk**](https://github.com/punklang-dev/punk).
 
-`ldd punkweb` → **`not a dynamic executable`** (`0 libc`, `0 libX11`, `0 OpenSSL`, `0 curl`, `0 libpng`, `0 zlib`, `0 FreeType`, `0 Chromium/WebKit`).
+- **0 `libc`**, **0 `libX11`**, **0 `curl`**, **0 OpenSSL**, **0 `libpng`**, **0 `zlib`**, **0 `libjpeg`**, **0 FreeType**
+- Compiles to a single **~188 KB** static x86-64 ELF64 binary (`ldd` → *not a dynamic executable*)
+- **0.0% CPU idle** (blocking Linux X11 socket event loop)
 
-## Architecture (100% from scratch in pure punk)
-
-| Module | What it implements |
-|---|---|
-| `net.pnk` | **DNS RFC 1035** (UDP `/etc/resolv.conf` + fallback), **HTTP/1.1** (redirects + chunked), and **TLS 1.3** (`SHA-256`, `HMAC`, `HKDF`, `X25519`, `ChaCha20-Poly1305` AEAD) |
-| `png.pnk` | **RFC 1950/1951 DEFLATE/INFLATE** + **PNG decoder** (Gray, RGB, RGBA, Indexed `PLTE+tRNS`, all 5 scanline filters) |
-| `css.pnk` | **CSS parser & style engine**: `<style>` blocks, inline `style="..."`, `color`, `background-color`, `text-align`, `display: none`, `font-weight`, `border`, `<center>`, `bgcolor` |
-| `font.pnk` | **`punkSans`**: 100% native vector font with 16-level SDF anti-aliasing at runtime (12×18 body + 18×26 H1 headings) |
-| `punkweb.pnk` | Raw X11 protocol client with full-screen resize (`ConfigureNotify` up to 2K), blocking event loop (**0.0% CPU idle**), inline HTML layout, clickable `<a href>` links, live PNG rendering, interactive `<form>`/`<input>` search, UTF-8/Latin-1 Spanish accents, and Light/Dark mode |
+## Features (100% Native `punk`)
+- **Multi-Tab Chrome-Style UI**: Up to 4 simultaneous tabs (`+` new tab, `×` close tab, per-tab URL memory), Light/Dark mode, dynamic full-screen resize (`ConfigureNotify` + `x11_blit_wh`), bookmarks bar, interactive search forms.
+- **Native Networking (`net.pnk`)**: DNS RFC 1035 over UDP (`/etc/resolv.conf` + fallback), SHA-256, HMAC-SHA256, HKDF, X25519, ChaCha20-Poly1305 AEAD, TLS 1.3 Client (`TLS_CHACHA20_POLY1305_SHA256`), HTTP/1.1 with redirects and chunked transfer encoding.
+- **Native Image Decoding**:
+  - **PNG (`png.pnk`)**: RFC 1950/1951 DEFLATE/INFLATE (Stored, Fixed & Dynamic Huffman) + Gray/RGB/RGBA/Indexed `PLTE+tRNS` + all 5 scanline filters.
+  - **JPEG (`jpeg.pnk`)**: Baseline JPEG (SOF0) with DQT, DHT, ZigZag, 8×8 integer IDCT, YCbCr→RGB, 4:4:4 / 4:2:2 / 4:2:0 / Grayscale.
+- **Native CSS (`css.pnk`)**: External `<link rel="stylesheet">` fetching over TLS 1.3, `<style>` blocks, inline `style="..."` (`color`, `background-color`, `text-align`, `display: none`, `font-weight`, `border`, `<center>`, `bgcolor`).
+- **Native Vector Typography (`font.pnk`)**: `punkSans` — SDF anti-aliased proportional vector font rendered natively in RAM (body + bold headings, UTF-8/Latin-1 accents).
 
 ## Build & Run
-
 ```bash
-git clone https://github.com/punklang-dev/punk.git
-git clone https://github.com/punklang-dev/punkWeb.git
-cd punkWeb
-../punk/punk punkweb.pnk punkweb
+punkc punkweb.pnk -o punkweb
 ./punkweb "$XAUTHORITY"
 ```
 
 ## License
-
-Dual-licensed under `MIT OR Apache-2.0`.
+Dual-licensed under **MIT OR Apache-2.0**.
