@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
 """
-punkWeb 2.0 — Ultra-Lightweight Modern Web Browser (WebKit2 4.1 + GTK3)
-Full Chrome-grade HTML5/CSS3/ES2024/Video/WebGL/DevTools with minimal RAM & CPU.
-Features:
-  - Unlimited Tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, middle-click links/tabs)
-  - Private / Incognito Tabs (Ctrl+Shift+N)
-  - Smart Omnibox (Ctrl+L: URLs + instant search)
-  - Built-in Ad & Tracker Blocker (toggleable Shield + live blocked counter)
-  - Persistent Bookmarks Bar + Star button (~/.config/punkweb/bookmarks.json)
-  - Find in Page (Ctrl+F), Zoom (Ctrl++/Ctrl+-/Ctrl+0), DevTools (F12)
-  - Download Manager (~/Downloads with live progress)
-  - Sleek Dark / Light Theme toggle
+punkWeb 2.1 — Ultra-Lightweight Modern Web Browser (WebKit2 4.1 + GTK3)
+Chrome-style top tab strip, crisp symbolic vector icons, high-contrast Dark/Light themes,
+built-in Ad & Tracker Blocker, Private Tabs, DevTools, Bookmarks, Find-in-Page, and live RAM meter.
 """
 
 import json
@@ -61,41 +53,301 @@ TRACKER_DOMAINS = (
 )
 
 DARK_CSS = b"""
-window, .background { background-color: #0f172a; color: #e2e8f0; }
-notebook header { background-color: #0b1120; border-bottom: 1px solid #1e293b; padding: 4px 4px 0 4px; }
-notebook tab { background-color: #1e293b; color: #94a3b8; border-radius: 8px 8px 0 0; padding: 4px 10px; margin-right: 3px; border: none; }
-notebook tab:checked { background-color: #1e293b; color: #f8fafc; border-top: 2px solid #3b82f6; background-color: #273449; }
-.toolbar-box { background-color: #1e293b; border-bottom: 1px solid #334155; padding: 6px 8px; }
-.bookmarks-box { background-color: #0f172a; border-bottom: 1px solid #1e293b; padding: 3px 8px; }
-.status-box { background-color: #0b1120; border-top: 1px solid #1e293b; padding: 2px 10px; color: #94a3b8; font-size: 11px; }
-.find-box { background-color: #1e293b; border-top: 1px solid #334155; padding: 5px 10px; }
-entry.omnibox { background-color: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 16px; padding: 4px 12px; min-height: 28px; }
-entry.omnibox:focus { border-color: #3b82f6; }
-button.nav-btn { background: transparent; color: #cbd5e1; border: none; border-radius: 6px; padding: 4px 8px; min-width: 28px; min-height: 28px; }
+window, .background { background-color: #0b1120; color: #e2e8f0; }
+
+/* Row 0: Chrome-style Top Tab Strip */
+.tabstrip-box {
+    background-color: #090e1a;
+    padding: 6px 8px 0 8px;
+    border-bottom: 1px solid #1e293b;
+}
+.tab-pill {
+    background-color: #131c2e;
+    color: #94a3b8;
+    border: 1px solid #1e293b;
+    border-bottom: none;
+    border-radius: 10px 10px 0 0;
+    padding: 5px 8px 5px 12px;
+    margin-right: 4px;
+    min-height: 28px;
+}
+.tab-pill:hover { background-color: #1b2740; color: #e2e8f0; }
+.tab-pill.active-tab {
+    background-color: #1e293b;
+    color: #ffffff;
+    border-color: #334155;
+    border-top: 2px solid #3b82f6;
+    font-weight: 600;
+}
+.tab-pill.private-tab.active-tab {
+    border-top: 2px solid #a855f7;
+    background-color: #261b3a;
+}
+button.tab-close-btn {
+    background: transparent;
+    color: #64748b;
+    border: none;
+    border-radius: 50%;
+    padding: 1px 4px;
+    min-width: 18px;
+    min-height: 18px;
+}
+button.tab-close-btn:hover { background-color: #ef4444; color: #ffffff; }
+button.new-tab-btn {
+    background-color: #131c2e;
+    color: #cbd5e1;
+    border: 1px solid #1e293b;
+    border-radius: 8px;
+    padding: 4px 8px;
+    margin-bottom: 4px;
+    min-width: 28px;
+    min-height: 26px;
+}
+button.new-tab-btn:hover { background-color: #2563eb; color: #ffffff; border-color: #3b82f6; }
+
+/* Row 1: Navigation Toolbar (seamlessly joins active tab) */
+.toolbar-box {
+    background-color: #1e293b;
+    border-bottom: 1px solid #334155;
+    padding: 7px 10px;
+}
+.omnibox-wrap {
+    background-color: #0f172a;
+    border: 1.5px solid #334155;
+    border-radius: 18px;
+    padding: 0 10px;
+}
+.omnibox-wrap:focus-within {
+    border-color: #3b82f6;
+    background-color: #0b1120;
+}
+entry.omnibox {
+    background: transparent;
+    color: #f8fafc;
+    border: none;
+    box-shadow: none;
+    padding: 5px 6px;
+    min-height: 26px;
+    font-size: 13px;
+}
+.lock-https { color: #22c55e; }
+.lock-http  { color: #f59e0b; }
+
+button.nav-btn {
+    background: transparent;
+    color: #cbd5e1;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 8px;
+    min-width: 30px;
+    min-height: 30px;
+}
 button.nav-btn:hover { background-color: #334155; color: #ffffff; }
-button.bm-btn { background: transparent; color: #cbd5e1; border: none; border-radius: 5px; padding: 2px 8px; font-size: 12px; }
-button.bm-btn:hover { background-color: #1e293b; color: #ffffff; }
-button.shield-on { background-color: #064e3b; color: #6ee7b7; border: 1px solid #059669; border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: bold; }
-button.shield-off { background-color: #334155; color: #94a3b8; border: 1px solid #475569; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+button.nav-btn:disabled { color: #475569; }
+
+button.shield-on {
+    background-color: #064e3b;
+    color: #6ee7b7;
+    border: 1px solid #10b981;
+    border-radius: 14px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+button.shield-on:hover { background-color: #065f46; }
+button.shield-off {
+    background-color: #334155;
+    color: #94a3b8;
+    border: 1px solid #475569;
+    border-radius: 14px;
+    padding: 3px 10px;
+    font-size: 12px;
+}
+
+/* Row 2: Bookmarks Bar */
+.bookmarks-box {
+    background-color: #162032;
+    border-bottom: 1px solid #263449;
+    padding: 4px 10px;
+}
+button.bm-btn {
+    background-color: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #2d3c54;
+    border-radius: 6px;
+    padding: 2px 10px;
+    font-size: 12px;
+}
+button.bm-btn:hover { background-color: #2563eb; color: #ffffff; border-color: #3b82f6; }
+
+/* Progress, Find, Status */
+progressbar trough { background-color: #1e293b; min-height: 3px; }
+progressbar progress { background-color: #3b82f6; min-height: 3px; }
+.find-box { background-color: #1e293b; border-top: 1px solid #334155; padding: 6px 12px; }
+.status-box {
+    background-color: #090e1a;
+    border-top: 1px solid #1e293b;
+    padding: 3px 12px;
+    color: #94a3b8;
+    font-size: 11px;
+}
+.ram-badge {
+    background-color: #131c2e;
+    color: #38bdf8;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 1px 8px;
+    font-weight: 600;
+}
 """
 
 LIGHT_CSS = b"""
 window, .background { background-color: #f8fafc; color: #0f172a; }
-notebook header { background-color: #e2e8f0; border-bottom: 1px solid #cbd5e1; padding: 4px 4px 0 4px; }
-notebook tab { background-color: #f1f5f9; color: #475569; border-radius: 8px 8px 0 0; padding: 4px 10px; margin-right: 3px; border: none; }
-notebook tab:checked { background-color: #ffffff; color: #0f172a; border-top: 2px solid #2563eb; }
-.toolbar-box { background-color: #ffffff; border-bottom: 1px solid #cbd5e1; padding: 6px 8px; }
-.bookmarks-box { background-color: #f8fafc; border-bottom: 1px solid #e2e8f0; padding: 3px 8px; }
-.status-box { background-color: #f1f5f9; border-top: 1px solid #cbd5e1; padding: 2px 10px; color: #475569; font-size: 11px; }
-.find-box { background-color: #f1f5f9; border-top: 1px solid #cbd5e1; padding: 5px 10px; }
-entry.omnibox { background-color: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 16px; padding: 4px 12px; min-height: 28px; }
-entry.omnibox:focus { background-color: #ffffff; border-color: #2563eb; }
-button.nav-btn { background: transparent; color: #334155; border: none; border-radius: 6px; padding: 4px 8px; min-width: 28px; min-height: 28px; }
+
+/* Row 0: Chrome-style Top Tab Strip */
+.tabstrip-box {
+    background-color: #dce3ec;
+    padding: 6px 8px 0 8px;
+    border-bottom: 1px solid #cbd5e1;
+}
+.tab-pill {
+    background-color: #e8eef5;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+    border-bottom: none;
+    border-radius: 10px 10px 0 0;
+    padding: 5px 8px 5px 12px;
+    margin-right: 4px;
+    min-height: 28px;
+}
+.tab-pill:hover { background-color: #f1f5f9; color: #0f172a; }
+.tab-pill.active-tab {
+    background-color: #ffffff;
+    color: #0f172a;
+    border-color: #cbd5e1;
+    border-top: 2px solid #2563eb;
+    font-weight: 600;
+}
+.tab-pill.private-tab.active-tab {
+    border-top: 2px solid #9333ea;
+    background-color: #faf5ff;
+}
+button.tab-close-btn {
+    background: transparent;
+    color: #64748b;
+    border: none;
+    border-radius: 50%;
+    padding: 1px 4px;
+    min-width: 18px;
+    min-height: 18px;
+}
+button.tab-close-btn:hover { background-color: #ef4444; color: #ffffff; }
+button.new-tab-btn {
+    background-color: #e8eef5;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 4px 8px;
+    margin-bottom: 4px;
+    min-width: 28px;
+    min-height: 26px;
+}
+button.new-tab-btn:hover { background-color: #2563eb; color: #ffffff; border-color: #2563eb; }
+
+/* Row 1: Navigation Toolbar */
+.toolbar-box {
+    background-color: #ffffff;
+    border-bottom: 1px solid #cbd5e1;
+    padding: 7px 10px;
+}
+.omnibox-wrap {
+    background-color: #f1f5f9;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 18px;
+    padding: 0 10px;
+}
+.omnibox-wrap:focus-within {
+    border-color: #2563eb;
+    background-color: #ffffff;
+}
+entry.omnibox {
+    background: transparent;
+    color: #0f172a;
+    border: none;
+    box-shadow: none;
+    padding: 5px 6px;
+    min-height: 26px;
+    font-size: 13px;
+}
+.lock-https { color: #16a34a; }
+.lock-http  { color: #d97706; }
+
+button.nav-btn {
+    background: transparent;
+    color: #334155;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 8px;
+    min-width: 30px;
+    min-height: 30px;
+}
 button.nav-btn:hover { background-color: #e2e8f0; color: #0f172a; }
-button.bm-btn { background: transparent; color: #334155; border: none; border-radius: 5px; padding: 2px 8px; font-size: 12px; }
-button.bm-btn:hover { background-color: #e2e8f0; color: #0f172a; }
-button.shield-on { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: bold; }
-button.shield-off { background-color: #e2e8f0; color: #64748b; border: 1px solid #cbd5e1; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+button.nav-btn:disabled { color: #94a3b8; }
+
+button.shield-on {
+    background-color: #dcfce7;
+    color: #166534;
+    border: 1px solid #22c55e;
+    border-radius: 14px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+button.shield-on:hover { background-color: #bbf7d0; }
+button.shield-off {
+    background-color: #e2e8f0;
+    color: #64748b;
+    border: 1px solid #cbd5e1;
+    border-radius: 14px;
+    padding: 3px 10px;
+    font-size: 12px;
+}
+
+/* Row 2: Bookmarks Bar */
+.bookmarks-box {
+    background-color: #f4f7fb;
+    border-bottom: 1px solid #e2e8f0;
+    padding: 4px 10px;
+}
+button.bm-btn {
+    background-color: #ffffff;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 2px 10px;
+    font-size: 12px;
+}
+button.bm-btn:hover { background-color: #2563eb; color: #ffffff; border-color: #2563eb; }
+
+/* Progress, Find, Status */
+progressbar trough { background-color: #e2e8f0; min-height: 3px; }
+progressbar progress { background-color: #2563eb; min-height: 3px; }
+.find-box { background-color: #f1f5f9; border-top: 1px solid #cbd5e1; padding: 6px 12px; }
+.status-box {
+    background-color: #eef2f7;
+    border-top: 1px solid #cbd5e1;
+    padding: 3px 12px;
+    color: #475569;
+    font-size: 11px;
+}
+.ram-badge {
+    background-color: #ffffff;
+    color: #2563eb;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 1px 8px;
+    font-weight: 600;
+}
 """
 
 
@@ -130,10 +382,21 @@ def save_bookmarks(bms):
         pass
 
 
+def get_rss_mb() -> int:
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return 0
+
+
 class PunkWebBrowser(Gtk.Window):
     def __init__(self, start_url="https://www.google.es"):
-        super().__init__(title="punkWeb 2.0")
-        self.set_default_size(1280, 820)
+        super().__init__(title="punkWeb 2.1")
+        self.set_default_size(1320, 840)
         self.connect("destroy", Gtk.main_quit)
         self.connect("key-press-event", self.on_key_press)
 
@@ -141,8 +404,11 @@ class PunkWebBrowser(Gtk.Window):
         self.adblock_enabled = True
         self.blocked_count = 0
         self.bookmarks = load_bookmarks()
+        self.tabs = []       # list of dicts: {id, wv, pill, label, private}
+        self.active_tab = None
+        self._tab_seq = 0
 
-        # Shared low-memory WebKit2 context with persistent storage & cookies
+        # Persistent WebKit2 context
         os.makedirs(CONFIG_DIR, exist_ok=True)
         data_mgr = WebKit2.WebsiteDataManager(
             base_data_directory=os.path.join(CONFIG_DIR, "data"),
@@ -151,11 +417,8 @@ class PunkWebBrowser(Gtk.Window):
         self.web_context = WebKit2.WebContext.new_with_website_data_manager(data_mgr)
         self.web_context.set_cache_model(WebKit2.CacheModel.WEB_BROWSER)
         self.web_context.connect("download-started", self.on_download_started)
-
-        # Ephemeral context for Private/Incognito tabs
         self.private_context = WebKit2.WebContext.new_ephemeral()
 
-        # Theme CSS provider
         self.css_provider = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(),
@@ -163,61 +426,86 @@ class PunkWebBrowser(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-        # Main vertical layout
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add(root)
 
-        # 1. Navigation Toolbar
+        # ROW 0: Chrome-style Top Tab Strip
+        tabstrip_outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        tabstrip_outer.get_style_context().add_class("tabstrip-box")
+        root.pack_start(tabstrip_outer, False, False, 0)
+
+        self.tabs_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        tabstrip_outer.pack_start(self.tabs_box, False, False, 0)
+
+        self.btn_newtab = Gtk.Button()
+        self.btn_newtab.set_image(Gtk.Image.new_from_icon_name("list-add-symbolic", Gtk.IconSize.MENU))
+        self.btn_newtab.get_style_context().add_class("new-tab-btn")
+        self.btn_newtab.set_tooltip_text("New Tab (Ctrl+T)")
+        self.btn_newtab.connect("clicked", lambda _: self.add_tab("https://www.google.es"))
+        tabstrip_outer.pack_start(self.btn_newtab, False, False, 4)
+
+        # Right-side quick mode controls on tab strip
+        self.btn_theme = self._icon_btn("weather-clear-symbolic", "Toggle Light / Dark Theme", self.on_toggle_theme)
+        self.btn_priv = self._icon_btn("avatar-default-symbolic", "New Private / Incognito Tab (Ctrl+Shift+N)", lambda _: self.add_tab("https://duckduckgo.com", private=True))
+        tabstrip_outer.pack_end(self.btn_theme, False, False, 0)
+        tabstrip_outer.pack_end(self.btn_priv, False, False, 0)
+
+        # ROW 1: Navigation Toolbar
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         toolbar.get_style_context().add_class("toolbar-box")
         root.pack_start(toolbar, False, False, 0)
 
-        self.btn_back = self._make_btn("◀", "Back (Alt+Left)", lambda _: self.cur_wv() and self.cur_wv().go_back())
-        self.btn_fwd = self._make_btn("▶", "Forward (Alt+Right)", lambda _: self.cur_wv() and self.cur_wv().go_forward())
-        self.btn_reload = self._make_btn("⟳", "Reload (Ctrl+R)", self.on_reload_stop)
-        self.btn_home = self._make_btn("⌂", "Home", lambda _: self.cur_wv() and self.cur_wv().load_uri("https://www.google.es"))
+        self.btn_back = self._icon_btn("go-previous-symbolic", "Back (Alt+Left)", lambda _: self.cur_wv() and self.cur_wv().go_back())
+        self.btn_fwd = self._icon_btn("go-next-symbolic", "Forward (Alt+Right)", lambda _: self.cur_wv() and self.cur_wv().go_forward())
+        self.btn_reload = self._icon_btn("view-refresh-symbolic", "Reload / Stop (Ctrl+R)", self.on_reload_stop)
+        self.btn_home = self._icon_btn("go-home-symbolic", "Home", lambda _: self.cur_wv() and self.cur_wv().load_uri("https://www.google.es"))
         for b in (self.btn_back, self.btn_fwd, self.btn_reload, self.btn_home):
             toolbar.pack_start(b, False, False, 0)
 
-        # Omnibox
+        # Pill Omnibox with integrated HTTPS Lock + Star button
+        omni_wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        omni_wrap.get_style_context().add_class("omnibox-wrap")
+        toolbar.pack_start(omni_wrap, True, True, 6)
+
+        self.lock_icon = Gtk.Image.new_from_icon_name("security-high-symbolic", Gtk.IconSize.MENU)
+        self.lock_icon.get_style_context().add_class("lock-https")
+        omni_wrap.pack_start(self.lock_icon, False, False, 2)
+
         self.url_entry = Gtk.Entry()
         self.url_entry.get_style_context().add_class("omnibox")
         self.url_entry.set_placeholder_text("Search or enter URL (Ctrl+L)...")
         self.url_entry.connect("activate", self.on_url_activate)
-        toolbar.pack_start(self.url_entry, True, True, 4)
+        omni_wrap.pack_start(self.url_entry, True, True, 0)
 
-        # Right-side action buttons
-        self.btn_star = self._make_btn("☆", "Bookmark this page", self.on_toggle_bookmark)
-        self.btn_shield = Gtk.Button(label="🛡 0")
+        self.btn_star = self._icon_btn("non-starred-symbolic", "Bookmark this page", self.on_toggle_bookmark)
+        omni_wrap.pack_end(self.btn_star, False, False, 0)
+
+        # Right-side action pills
+        self.btn_shield = Gtk.Button(label="Shield: 0")
         self.btn_shield.set_tooltip_text("Toggle Ad & Tracker Blocker")
         self.btn_shield.connect("clicked", self.on_toggle_adblock)
-        self.btn_newtab = self._make_btn("＋", "New Tab (Ctrl+T)", lambda _: self.add_tab("https://www.google.es"))
-        self.btn_priv = self._make_btn("🕶", "New Private Tab (Ctrl+Shift+N)", lambda _: self.add_tab("https://duckduckgo.com", private=True))
-        self.btn_dev = self._make_btn("⚙", "DevTools (F12)", self.on_toggle_devtools)
-        self.btn_theme = self._make_btn("☀", "Toggle Light/Dark Theme", self.on_toggle_theme)
+        self.btn_find = self._icon_btn("edit-find-symbolic", "Find in Page (Ctrl+F)", lambda _: self.open_find())
+        self.btn_dev = self._icon_btn("utilities-terminal-symbolic", "Web Inspector / DevTools (F12)", self.on_toggle_devtools)
+        toolbar.pack_start(self.btn_shield, False, False, 2)
+        toolbar.pack_start(self.btn_find, False, False, 0)
+        toolbar.pack_start(self.btn_dev, False, False, 0)
 
-        for b in (self.btn_star, self.btn_shield, self.btn_newtab, self.btn_priv, self.btn_dev, self.btn_theme):
-            toolbar.pack_start(b, False, False, 0)
-
-        # 2. Bookmarks Bar
-        self.bm_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        # ROW 2: Bookmarks Bar
+        self.bm_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.bm_box.get_style_context().add_class("bookmarks-box")
         root.pack_start(self.bm_box, False, False, 0)
         self.rebuild_bookmarks_bar()
 
-        # 3. Thin loading progress bar
+        # ROW 3: Loading Progress Bar
         self.progress = Gtk.ProgressBar()
-        self.progress.set_size_request(-1, 2)
         root.pack_start(self.progress, False, False, 0)
 
-        # 4. Multi-Tab Notebook
-        self.notebook = Gtk.Notebook()
-        self.notebook.set_scrollable(True)
-        self.notebook.set_show_border(False)
-        self.notebook.connect("switch-page", self.on_switch_page)
-        root.pack_start(self.notebook, True, True, 0)
+        # ROW 4: WebView Stack
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        root.pack_start(self.stack, True, True, 0)
 
-        # 5. Find-in-Page Bar (hidden by default, Ctrl+F)
+        # ROW 5: Find Bar (Ctrl+F)
         self.find_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.find_box.get_style_context().add_class("find-box")
         self.find_entry = Gtk.Entry()
@@ -225,20 +513,21 @@ class PunkWebBrowser(Gtk.Window):
         self.find_entry.connect("changed", self.on_find_changed)
         self.find_entry.connect("activate", lambda _: self.cur_wv() and self.cur_wv().get_find_controller().search_next())
         self.find_box.pack_start(self.find_entry, False, False, 0)
-        self.find_box.pack_start(self._make_btn("▲", "Previous", lambda _: self.cur_wv() and self.cur_wv().get_find_controller().search_previous()), False, False, 0)
-        self.find_box.pack_start(self._make_btn("▼", "Next", lambda _: self.cur_wv() and self.cur_wv().get_find_controller().search_next()), False, False, 0)
-        self.find_box.pack_start(self._make_btn("✕", "Close Find", lambda _: self.close_find()), False, False, 0)
+        self.find_box.pack_start(self._icon_btn("go-up-symbolic", "Previous", lambda _: self.cur_wv() and self.cur_wv().get_find_controller().search_previous()), False, False, 0)
+        self.find_box.pack_start(self._icon_btn("go-down-symbolic", "Next", lambda _: self.cur_wv() and self.cur_wv().get_find_controller().search_next()), False, False, 0)
+        self.find_box.pack_start(self._icon_btn("window-close-symbolic", "Close Find", lambda _: self.close_find()), False, False, 0)
         root.pack_start(self.find_box, False, False, 0)
 
-        # 6. Status Bar
+        # ROW 6: Status Bar with live RAM badge
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         status_box.get_style_context().add_class("status-box")
         self.status_left = Gtk.Label(label="Ready")
         self.status_left.set_xalign(0)
         self.status_left.set_ellipsize(Pango.EllipsizeMode.END)
-        self.status_right = Gtk.Label(label="punkWeb 2.0 | WebKit2 4.1 | Low-RAM Engine")
+        self.ram_label = Gtk.Label(label="punkWeb 2.1 | WebKit2 4.1")
+        self.ram_label.get_style_context().add_class("ram-badge")
         status_box.pack_start(self.status_left, True, True, 0)
-        status_box.pack_end(self.status_right, False, False, 0)
+        status_box.pack_end(self.ram_label, False, False, 0)
         root.pack_start(status_box, False, False, 0)
 
         self.apply_theme()
@@ -249,17 +538,26 @@ class PunkWebBrowser(Gtk.Window):
         self.progress.hide()
 
         self.add_tab(start_url)
+        GLib.timeout_add_seconds(3, self._refresh_ram)
+        self._refresh_ram()
 
-    def _make_btn(self, label, tip, cb):
-        b = Gtk.Button(label=label)
+    def _icon_btn(self, icon_name, tip, cb):
+        b = Gtk.Button()
+        b.set_image(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU))
         b.get_style_context().add_class("nav-btn")
         b.set_tooltip_text(tip)
         b.connect("clicked", cb)
         return b
 
+    def _refresh_ram(self):
+        rss = get_rss_mb()
+        self.ram_label.set_text(f"punkWeb 2.1  |  UI RAM: {rss} MB  |  Blocked: {self.blocked_count}")
+        return True
+
     def apply_theme(self):
         self.css_provider.load_from_data(DARK_CSS if self.dark_mode else LIGHT_CSS)
-        self.btn_theme.set_label("☀" if self.dark_mode else "☾")
+        ico = "weather-clear-symbolic" if self.dark_mode else "weather-clear-night-symbolic"
+        self.btn_theme.set_image(Gtk.Image.new_from_icon_name(ico, Gtk.IconSize.MENU))
 
     def on_toggle_theme(self, _):
         self.dark_mode = not self.dark_mode
@@ -271,10 +569,10 @@ class PunkWebBrowser(Gtk.Window):
         ctx.remove_class("shield-off")
         if self.adblock_enabled:
             ctx.add_class("shield-on")
-            self.btn_shield.set_label(f"🛡 {self.blocked_count}")
+            self.btn_shield.set_label(f"Shield: {self.blocked_count}")
         else:
             ctx.add_class("shield-off")
-            self.btn_shield.set_label("🛡 OFF")
+            self.btn_shield.set_label("Shield: OFF")
 
     def on_toggle_adblock(self, _):
         self.adblock_enabled = not self.adblock_enabled
@@ -298,27 +596,17 @@ class PunkWebBrowser(Gtk.Window):
         uri = wv.get_uri() or ""
         if not uri:
             return
-        existing = [b for b in self.bookmarks if b["url"] == uri]
-        if existing:
+        if any(b["url"] == uri for b in self.bookmarks):
             self.bookmarks = [b for b in self.bookmarks if b["url"] != uri]
         else:
             title = (wv.get_title() or uri)[:22]
             self.bookmarks.append({"name": title, "url": uri})
         save_bookmarks(self.bookmarks)
         self.rebuild_bookmarks_bar()
-        self.update_star_ui()
-
-    def update_star_ui(self):
-        wv = self.cur_wv()
-        uri = wv.get_uri() if wv else ""
-        is_bm = any(b["url"] == uri for b in self.bookmarks)
-        self.btn_star.set_label("★" if is_bm else "☆")
+        self.update_nav_ui()
 
     def cur_wv(self):
-        page_num = self.notebook.get_current_page()
-        if page_num < 0:
-            return None
-        return self.notebook.get_nth_page(page_num)
+        return self.active_tab["wv"] if self.active_tab else None
 
     def _create_webview(self, private=False):
         ctx = self.private_context if private else self.web_context
@@ -345,36 +633,110 @@ class PunkWebBrowser(Gtk.Window):
         return wv
 
     def add_tab(self, url="https://www.google.es", private=False, switch=True):
+        self._tab_seq += 1
+        tid = f"tab-{self._tab_seq}"
         wv = self._create_webview(private=private)
-        tab_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        lbl = Gtk.Label(label=("🕶 Private" if private else "New Tab"))
-        lbl.set_max_width_chars(22)
-        lbl.set_ellipsize(Pango.EllipsizeMode.END)
-        close_btn = Gtk.Button(label="×")
-        close_btn.set_relief(Gtk.ReliefStyle.NONE)
-        close_btn.set_focus_on_click(False)
-        close_btn.connect("clicked", lambda _: self.close_tab(wv))
-        tab_box.pack_start(lbl, True, True, 0)
-        tab_box.pack_start(close_btn, False, False, 0)
-        tab_box.show_all()
-        wv._tab_label = lbl
 
-        idx = self.notebook.append_page(wv, tab_box)
-        self.notebook.set_tab_reorderable(wv, True)
+        # Custom high-contrast tab pill
+        ebox = Gtk.EventBox()
+        pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        pill.get_style_context().add_class("tab-pill")
+        if private:
+            pill.get_style_context().add_class("private-tab")
+        ebox.add(pill)
+
+        lbl = Gtk.Label(label=("Private Tab" if private else "New Tab"))
+        lbl.set_width_chars(16)
+        lbl.set_max_width_chars(20)
+        lbl.set_xalign(0)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        pill.pack_start(lbl, True, True, 0)
+
+        close_btn = Gtk.Button()
+        close_btn.set_image(Gtk.Image.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU))
+        close_btn.get_style_context().add_class("tab-close-btn")
+        close_btn.set_focus_on_click(False)
+        pill.pack_end(close_btn, False, False, 0)
+
+        tab_obj = {"id": tid, "wv": wv, "ebox": ebox, "pill": pill, "label": lbl, "private": private}
+        wv._tab_obj = tab_obj
+
+        ebox.connect("button-press-event", lambda _w, ev, t=tab_obj: self.on_tab_click(t, ev))
+        close_btn.connect("clicked", lambda _, t=tab_obj: self.close_tab(t))
+
+        self.tabs.append(tab_obj)
+        self.tabs_box.pack_start(ebox, False, False, 0)
+        self.stack.add_named(wv, tid)
+        ebox.show_all()
         wv.show()
+
         if url:
             wv.load_uri(normalize_url(url))
-        if switch:
-            self.notebook.set_current_page(idx)
+        if switch or self.active_tab is None:
+            self.switch_to_tab(tab_obj)
         return wv
 
-    def close_tab(self, wv):
-        idx = self.notebook.page_num(wv)
-        if idx >= 0:
-            self.notebook.remove_page(idx)
-            wv.destroy()
-        if self.notebook.get_n_pages() == 0:
+    def on_tab_click(self, tab_obj, ev):
+        if ev.button == 2:
+            self.close_tab(tab_obj)
+        else:
+            self.switch_to_tab(tab_obj)
+        return True
+
+    def switch_to_tab(self, tab_obj):
+        for t in self.tabs:
+            t["pill"].get_style_context().remove_class("active-tab")
+        tab_obj["pill"].get_style_context().add_class("active-tab")
+        self.active_tab = tab_obj
+        self.stack.set_visible_child_name(tab_obj["id"])
+        self.update_nav_ui()
+
+    def close_tab(self, tab_obj):
+        if tab_obj not in self.tabs:
+            return
+        idx = self.tabs.index(tab_obj)
+        self.tabs.remove(tab_obj)
+        self.tabs_box.remove(tab_obj["ebox"])
+        self.stack.remove(tab_obj["wv"])
+        tab_obj["wv"].destroy()
+        tab_obj["ebox"].destroy()
+        if not self.tabs:
             Gtk.main_quit()
+            return
+        if self.active_tab == tab_obj:
+            self.switch_to_tab(self.tabs[min(idx, len(self.tabs) - 1)])
+
+    def update_nav_ui(self):
+        wv = self.cur_wv()
+        if not wv:
+            return
+        uri = wv.get_uri() or ""
+        title = wv.get_title() or "punkWeb 2.1"
+        self.set_title(f"{title} — punkWeb 2.1")
+        if not self.url_entry.has_focus():
+            self.url_entry.set_text(uri)
+        self.btn_back.set_sensitive(wv.can_go_back())
+        self.btn_fwd.set_sensitive(wv.can_go_forward())
+
+        # HTTPS lock indicator
+        lctx = self.lock_icon.get_style_context()
+        lctx.remove_class("lock-https")
+        lctx.remove_class("lock-http")
+        if uri.startswith("https://"):
+            self.lock_icon.set_from_icon_name("security-high-symbolic", Gtk.IconSize.MENU)
+            lctx.add_class("lock-https")
+        else:
+            self.lock_icon.set_from_icon_name("security-medium-symbolic", Gtk.IconSize.MENU)
+            lctx.add_class("lock-http")
+
+        # Bookmark star
+        is_bm = any(b["url"] == uri for b in self.bookmarks)
+        star_ico = "starred-symbolic" if is_bm else "non-starred-symbolic"
+        self.btn_star.set_image(Gtk.Image.new_from_icon_name(star_ico, Gtk.IconSize.MENU))
+
+        # Reload / Stop icon
+        r_ico = "process-stop-symbolic" if wv.is_loading() else "view-refresh-symbolic"
+        self.btn_reload.set_image(Gtk.Image.new_from_icon_name(r_ico, Gtk.IconSize.MENU))
 
     def on_create_popup(self, wv, nav_action):
         req = nav_action.get_request()
@@ -383,7 +745,7 @@ class PunkWebBrowser(Gtk.Window):
             return self.add_tab(uri, private=getattr(wv, "_is_private", False), switch=True)
         return None
 
-    def on_resource_started(self, wv, resource, request):
+    def on_resource_started(self, _wv, _resource, request):
         if not self.adblock_enabled:
             return
         uri = (request.get_uri() or "").lower()
@@ -396,15 +758,15 @@ class PunkWebBrowser(Gtk.Window):
 
     def on_title_changed(self, wv, _):
         title = wv.get_title() or wv.get_uri() or "New Tab"
-        prefix = "🕶 " if getattr(wv, "_is_private", False) else ""
-        wv._tab_label.set_text(prefix + title)
+        t = wv._tab_obj
+        prefix = "[Private] " if t["private"] else ""
+        t["label"].set_text(prefix + title)
         if wv == self.cur_wv():
-            self.set_title(f"{title} — punkWeb 2.0")
+            self.set_title(f"{title} — punkWeb 2.1")
 
     def on_uri_changed(self, wv, _):
         if wv == self.cur_wv():
-            self.url_entry.set_text(wv.get_uri() or "")
-            self.update_star_ui()
+            self.update_nav_ui()
 
     def on_progress_changed(self, wv, _):
         if wv != self.cur_wv():
@@ -420,27 +782,16 @@ class PunkWebBrowser(Gtk.Window):
         if wv != self.cur_wv():
             return
         if event == WebKit2.LoadEvent.STARTED:
-            self.btn_reload.set_label("✕")
             self.status_left.set_text("Loading...")
         elif event == WebKit2.LoadEvent.FINISHED:
-            self.btn_reload.set_label("⟳")
             self.progress.hide()
-            self.status_left.set_text("Done")
-            self.update_star_ui()
+            self.status_left.set_text("Ready")
+        self.update_nav_ui()
 
     def on_hover_link(self, wv, hit, _):
         if wv != self.cur_wv():
             return
-        if hit.context_is_link():
-            self.status_left.set_text(hit.get_link_uri() or "")
-        else:
-            self.status_left.set_text("Ready")
-
-    def on_switch_page(self, _nb, page, _idx):
-        self.url_entry.set_text(page.get_uri() or "")
-        title = page.get_title() or "punkWeb 2.0"
-        self.set_title(f"{title} — punkWeb 2.0")
-        self.update_star_ui()
+        self.status_left.set_text(hit.get_link_uri() if hit.context_is_link() else "Ready")
 
     def on_url_activate(self, entry):
         wv = self.cur_wv()
@@ -461,6 +812,10 @@ class PunkWebBrowser(Gtk.Window):
         wv = self.cur_wv()
         if wv:
             wv.get_inspector().show()
+
+    def open_find(self):
+        self.find_box.show_all()
+        self.find_entry.grab_focus()
 
     def on_find_changed(self, entry):
         wv = self.cur_wv()
@@ -499,20 +854,22 @@ class PunkWebBrowser(Gtk.Window):
             self.add_tab("https://duckduckgo.com", private=True)
             return True
         if ctrl and k == "w":
-            wv = self.cur_wv()
-            if wv:
-                self.close_tab(wv)
+            if self.active_tab:
+                self.close_tab(self.active_tab)
+            return True
+        if ctrl and k == "Tab" and len(self.tabs) > 1:
+            idx = self.tabs.index(self.active_tab)
+            self.switch_to_tab(self.tabs[(idx + 1) % len(self.tabs)])
             return True
         if ctrl and k == "l":
             self.url_entry.grab_focus()
             self.url_entry.select_region(0, -1)
             return True
-        if ctrl and k == "r" or k == "F5":
+        if (ctrl and k == "r") or k == "F5":
             self.on_reload_stop(None)
             return True
         if ctrl and k == "f":
-            self.find_box.show_all()
-            self.find_entry.grab_focus()
+            self.open_find()
             return True
         if k == "Escape" and self.find_box.is_visible():
             self.close_find()
