@@ -3,7 +3,7 @@
 **punkWeb 0.9** — A 100% native, zero-dependency Linux desktop web browser written from scratch in [**punk**](https://github.com/punklang-dev/punk).
 
 - **0 `libc`**, **0 `libX11`**, **0 `curl`**, **0 OpenSSL**, **0 `libpng`**, **0 `zlib`**, **0 `libjpeg`**, **0 FreeType**
-- Compiles to a single **~188 KB** static x86-64 ELF64 binary (`ldd` → *not a dynamic executable*)
+- Compiles to a single **~213 KB** static x86-64 ELF64 binary (`ldd` → *not a dynamic executable*)
 - **0.0% CPU idle** (blocking Linux X11 socket event loop)
 
 ## Features (100% Native `punk`)
@@ -17,7 +17,7 @@
 
 ## Build & Run
 ```bash
-punkc punkweb.pnk -o punkweb
+punkc punkweb.pnk punkweb
 ./punkweb "$XAUTHORITY"
 ```
 
