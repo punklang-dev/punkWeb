@@ -764,8 +764,9 @@ fn dom_parse_html(
     let mut text_st = vec_len(dom_str)
     let mut text_ln = 0
     let mut prev_ws = 1
+    let mut has_search_inp = 0
 
-    while i < n && vec_len(dom_kind) < 3800 {
+    while i < n && vec_len(dom_kind) < 12000 {
         let mut ch = raw[i]
         if ch == 60 {
             // Flush pending text node
@@ -979,16 +980,22 @@ fn dom_parse_html(
                 if bgc >= 0 { dom_bg_attr[nid] = bgc }
             }
 
-            // Handle <img>
+            // Handle <img> (skip data: URIs so real PNG/JPEG logos load first!)
             if dom_str_eq_lit(dom_str, d_ts, name_l, &t_img) == 1 {
                 vec_clear(&mut tmp)
-                if dom_extract_attr(raw, ts, te, &a_src, &mut tmp, &mut sl) == 1 && vec_len(img_starts) < 20 {
-                    let iid = vec_len(img_starts)
-                    let ist = vec_len(img_chars)
-                    for q in 0..sl[1] { vec_push(img_chars, tmp[sl[0] + q]) }
-                    vec_push(img_starts, ist)
-                    vec_push(img_lens, sl[1])
-                    dom_extra[nid] = iid
+                if dom_extract_attr(raw, ts, te, &a_src, &mut tmp, &mut sl) == 1 && vec_len(img_starts) < 16 {
+                    let mut is_data_uri = 0
+                    if sl[1] >= 5 && dom_lower(tmp[sl[0]]) == 100 && dom_lower(tmp[sl[0] + 1]) == 97 && dom_lower(tmp[sl[0] + 2]) == 116 && dom_lower(tmp[sl[0] + 3]) == 97 && tmp[sl[0] + 4] == 58 {
+                        is_data_uri = 1
+                    }
+                    if is_data_uri == 0 {
+                        let iid = vec_len(img_starts)
+                        let ist = vec_len(img_chars)
+                        for q in 0..sl[1] { vec_push(img_chars, tmp[sl[0] + q]) }
+                        vec_push(img_starts, ist)
+                        vec_push(img_lens, sl[1])
+                        dom_extra[nid] = iid
+                    }
                 }
             }
 
@@ -1004,10 +1011,11 @@ fn dom_parse_html(
                 let mut is_text_inp = 1
                 if dom_extract_attr(raw, ts, te, &a_typ, &mut tmp, &mut sl) == 1 {
                     let c0 = dom_lower(tmp[sl[0]])
-                    if c0 == 104 || c0 == 115 || c0 == 98 || c0 == 99 || c0 == 114 { is_text_inp = 0 } // hidden, submit, button, checkbox, radio
-                    if c0 == 115 || c0 == 98 { dom_extra[nid] = 2 } // submit/button
+                    if c0 == 104 || c0 == 115 || c0 == 98 || c0 == 99 || c0 == 114 { is_text_inp = 0 }
+                    if c0 == 115 || c0 == 98 { dom_extra[nid] = 2 }
                 }
-                if is_text_inp == 1 {
+                if is_text_inp == 1 && has_search_inp == 0 {
+                    has_search_inp = 1
                     dom_extra[nid] = 1
                     if vec_len(form_param) == 0 {
                         vec_clear(&mut tmp)
@@ -1016,7 +1024,6 @@ fn dom_parse_html(
                         }
                     }
                 } else if dom_extra[nid] == 2 {
-                    // Store button value text in dom_href_s/l for rendering
                     if dom_extract_attr(raw, ts, te, &a_val, dom_str, &mut sl) == 1 {
                         dom_href_s[nid] = sl[0]  dom_href_l[nid] = sl[1]
                     }
