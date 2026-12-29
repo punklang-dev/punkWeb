@@ -379,6 +379,71 @@ fn dom_new_node(dom_kind: &mut VecI64, dom_tag_s: &mut VecI64, dom_tag_l: &mut V
     return nid
 }
 
+// Fast zero-allocation UA tag classifier:
+// 1=hide (head/script/style/noscript), 2=body, 3=block, 4=p, 5=li, 6=h1, 7=h2-h4,
+// 8=center, 9=table, 10=tr, 11=td, 12=th, 13=a, 14=b/strong, 15=code, 16=pre, 17=button, 18=hr
+fn dom_ua_tag_kind(s: &VecI64, ts: i64, tl: i64) -> i64 {
+    if tl <= 0 { return 0 }
+    let c0 = dom_lower(s[ts])
+    if tl == 1 {
+        if c0 == 112 { return 4 }  // p
+        if c0 == 97  { return 13 } // a
+        if c0 == 98  { return 14 } // b
+        return 0
+    }
+    let c1 = dom_lower(s[ts + 1])
+    if tl == 2 {
+        if c0 == 104 && c1 == 49 { return 6 }  // h1
+        if c0 == 104 && (c1 == 50 || c1 == 51 || c1 == 52) { return 7 } // h2..h4
+        if c0 == 108 && c1 == 105 { return 5 } // li
+        if c0 == 117 && c1 == 108 { return 3 } // ul
+        if c0 == 111 && c1 == 108 { return 3 } // ol
+        if c0 == 116 && c1 == 114 { return 10 } // tr
+        if c0 == 116 && c1 == 100 { return 11 } // td
+        if c0 == 116 && c1 == 104 { return 12 } // th
+        if c0 == 104 && c1 == 114 { return 18 } // hr
+        return 0
+    }
+    let c2 = dom_lower(s[ts + 2])
+    if tl == 3 {
+        if c0 == 100 && c1 == 105 && c2 == 118 { return 3 }  // div
+        if c0 == 110 && c1 == 97  && c2 == 118 { return 3 }  // nav
+        if c0 == 112 && c1 == 114 && c2 == 101 { return 16 } // pre
+        return 0
+    }
+    let c3 = dom_lower(s[ts + 3])
+    if tl == 4 {
+        if c0 == 104 && c1 == 101 && c2 == 97  && c3 == 100 { return 1 }  // head
+        if c0 == 98  && c1 == 111 && c2 == 100 && c3 == 121 { return 2 }  // body
+        if c0 == 109 && c1 == 97  && c2 == 105 && c3 == 110 { return 3 }  // main
+        if c0 == 102 && c1 == 111 && c2 == 114 && c3 == 109 { return 3 }  // form
+        if c0 == 99  && c1 == 111 && c2 == 100 && c3 == 101 { return 15 } // code
+        return 0
+    }
+    if tl == 5 {
+        if c0 == 115 && c1 == 116 && c2 == 121 && c3 == 108 { return 1 } // style
+        if c0 == 116 && c1 == 97  && c2 == 98  && c3 == 108 { return 9 } // table
+        if c0 == 116 && c1 == 98  && c2 == 111 && c3 == 100 { return 3 } // tbody
+        if c0 == 116 && c1 == 104 && c2 == 101 && c3 == 97  { return 3 } // thead
+        if c0 == 97  && c1 == 115 && c2 == 105 && c3 == 100 { return 3 } // aside
+        return 0
+    }
+    if tl == 6 {
+        if c0 == 115 && c1 == 99  && c2 == 114 && c3 == 105 { return 1 }  // script
+        if c0 == 104 && c1 == 101 && c2 == 97  && c3 == 100 { return 3 }  // header
+        if c0 == 102 && c1 == 111 && c2 == 111 && c3 == 116 { return 3 }  // footer
+        if c0 == 99  && c1 == 101 && c2 == 110 && c3 == 116 { return 8 }  // center
+        if c0 == 115 && c1 == 116 && c2 == 114 && c3 == 111 { return 14 } // strong
+        if c0 == 98  && c1 == 117 && c2 == 116 && c3 == 116 { return 17 } // button
+        return 0
+    }
+    if tl == 7 {
+        if (c0 == 115 && c1 == 101 && c2 == 99) || (c0 == 97 && c1 == 114 && c2 == 116) { return 3 } // section, article
+    }
+    if tl == 8 && c0 == 110 && c1 == 111 && c2 == 115 && c3 == 99 { return 1 } // noscript
+    return 0
+}
+
 // Compute default UA style + CSS cascade + inline styles + inheritance for all DOM nodes
 fn dom_compute_styles(
     dom_str: &VecI64, dom_kind: &VecI64, dom_tag_s: &VecI64, dom_tag_l: &VecI64,
@@ -393,43 +458,6 @@ fn dom_compute_styles(
     let total = n * 16
     for k in 0..total { vec_push(styles, -1) }
 
-    let t_head = bytes("head")
-    let t_script = bytes("script")
-    let t_style = bytes("style")
-    let t_noscript = bytes("noscript")
-    let t_div = bytes("div")
-    let t_p = bytes("p")
-    let t_h1 = bytes("h1")
-    let t_h2 = bytes("h2")
-    let t_h3 = bytes("h3")
-    let t_h4 = bytes("h4")
-    let t_ul = bytes("ul")
-    let t_ol = bytes("ol")
-    let t_li = bytes("li")
-    let t_header = bytes("header")
-    let t_footer = bytes("footer")
-    let t_nav = bytes("nav")
-    let t_main = bytes("main")
-    let t_section = bytes("section")
-    let t_article = bytes("article")
-    let t_aside = bytes("aside")
-    let t_form = bytes("form")
-    let t_center = bytes("center")
-    let t_table = bytes("table")
-    let t_tbody = bytes("tbody")
-    let t_thead = bytes("thead")
-    let t_tr = bytes("tr")
-    let t_td = bytes("td")
-    let t_th = bytes("th")
-    let t_a = bytes("a")
-    let t_b = bytes("b")
-    let t_strong = bytes("strong")
-    let t_code = bytes("code")
-    let t_pre = bytes("pre")
-    let t_button = bytes("button")
-    let t_hr = bytes("hr")
-    let t_body = bytes("body")
-
     let mut default_fg = 1975083
     let mut default_bg = 16777215
     let mut default_link = 2450411
@@ -441,23 +469,22 @@ fn dom_compute_styles(
 
     for nid in 0..n {
         let base = nid * 16
-        // Defaults
-        styles[base + 0] = 0   // inline
-        styles[base + 1] = -1  // color inherit
-        styles[base + 2] = -1  // bg transparent
-        styles[base + 3] = -1  // text-align inherit
-        styles[base + 4] = -1  // font-weight inherit
-        styles[base + 5] = -1  // font-size inherit
-        styles[base + 6] = -1  // width auto
-        styles[base + 7] = -1  // max-width none
-        styles[base + 8] = 0   // padding_x
-        styles[base + 9] = 0   // padding_y
-        styles[base + 10] = 0  // margin_top
-        styles[base + 11] = 0  // margin_bottom
-        styles[base + 12] = -1 // border_color
-        styles[base + 13] = 0  // border_width
-        styles[base + 14] = 0  // border_radius
-        styles[base + 15] = 0  // flex_dir row
+        styles[base + 0] = 0
+        styles[base + 1] = -1
+        styles[base + 2] = -1
+        styles[base + 3] = -1
+        styles[base + 4] = -1
+        styles[base + 5] = -1
+        styles[base + 6] = -1
+        styles[base + 7] = -1
+        styles[base + 8] = 0
+        styles[base + 9] = 0
+        styles[base + 10] = 0
+        styles[base + 11] = 0
+        styles[base + 12] = -1
+        styles[base + 13] = 0
+        styles[base + 14] = 0
+        styles[base + 15] = 0
 
         if nid == 0 {
             styles[base + 0] = 1
@@ -466,103 +493,29 @@ fn dom_compute_styles(
             styles[base + 3] = 0
             styles[base + 4] = 0
             styles[base + 5] = 0
-            continue
-        }
-
+        } else {
         if dom_kind[nid] == 0 {
             let ts = dom_tag_s[nid]
             let tl = dom_tag_l[nid]
-            // UA default styles
-            if dom_str_eq_lit(dom_str, ts, tl, &t_head) == 1 ||
-               dom_str_eq_lit(dom_str, ts, tl, &t_script) == 1 ||
-               dom_str_eq_lit(dom_str, ts, tl, &t_style) == 1 ||
-               dom_str_eq_lit(dom_str, ts, tl, &t_noscript) == 1 {
-                styles[base + 0] = 3
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_body) == 1 {
-                styles[base + 0] = 1
-                styles[base + 1] = default_fg
-                styles[base + 2] = default_bg
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_div) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_header) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_footer) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_nav) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_main) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_section) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_article) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_aside) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_form) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_ul) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_ol) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_tbody) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_thead) == 1 {
-                styles[base + 0] = 1
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_p) == 1 {
-                styles[base + 0] = 1
-                styles[base + 10] = 6
-                styles[base + 11] = 8
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_li) == 1 {
-                styles[base + 0] = 1
-                styles[base + 10] = 2
-                styles[base + 11] = 2
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_h1) == 1 {
-                styles[base + 0] = 1
-                styles[base + 4] = 1
-                styles[base + 5] = 1
-                styles[base + 10] = 10
-                styles[base + 11] = 8
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_h2) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_h3) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_h4) == 1 {
-                styles[base + 0] = 1
-                styles[base + 4] = 1
-                styles[base + 5] = 2
-                styles[base + 10] = 8
-                styles[base + 11] = 4
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_center) == 1 {
-                styles[base + 0] = 1
-                styles[base + 3] = 1
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_table) == 1 {
-                styles[base + 0] = 4
-                styles[base + 10] = 4
-                styles[base + 11] = 4
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_tr) == 1 {
-                styles[base + 0] = 5
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_td) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_th) == 1 {
-                styles[base + 0] = 6
-                styles[base + 8] = 6
-                styles[base + 9] = 3
-                if dom_str_eq_lit(dom_str, ts, tl, &t_th) == 1 { styles[base + 4] = 1 }
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_a) == 1 {
-                styles[base + 1] = default_link
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_b) == 1 ||
-                      dom_str_eq_lit(dom_str, ts, tl, &t_strong) == 1 {
-                styles[base + 4] = 1
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_code) == 1 {
-                styles[base + 2] = 15856889
-                styles[base + 1] = 12456534
-                styles[base + 8] = 3
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_pre) == 1 {
-                styles[base + 0] = 1
-                styles[base + 2] = 15856889
-                styles[base + 8] = 10
-                styles[base + 9] = 8
-                styles[base + 10] = 6
-                styles[base + 11] = 6
-                styles[base + 14] = 6
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_button) == 1 {
-                styles[base + 0] = 7
-                styles[base + 2] = 15396850
-                styles[base + 12] = 13554905
-                styles[base + 13] = 1
-                styles[base + 14] = 5
-                styles[base + 8] = 10
-                styles[base + 9] = 4
-            } else if dom_str_eq_lit(dom_str, ts, tl, &t_hr) == 1 {
-                styles[base + 0] = 1
-                styles[base + 10] = 8
-                styles[base + 11] = 8
-            }
+            let tk = dom_ua_tag_kind(dom_str, ts, tl)
+            if tk == 1 { styles[base + 0] = 3 }
+            else if tk == 2 { styles[base + 0] = 1  styles[base + 1] = default_fg  styles[base + 2] = default_bg }
+            else if tk == 3 { styles[base + 0] = 1 }
+            else if tk == 4 { styles[base + 0] = 1  styles[base + 10] = 6  styles[base + 11] = 8 }
+            else if tk == 5 { styles[base + 0] = 1  styles[base + 10] = 2  styles[base + 11] = 2 }
+            else if tk == 6 { styles[base + 0] = 1  styles[base + 4] = 1  styles[base + 5] = 1  styles[base + 10] = 10  styles[base + 11] = 8 }
+            else if tk == 7 { styles[base + 0] = 1  styles[base + 4] = 1  styles[base + 5] = 2  styles[base + 10] = 8  styles[base + 11] = 4 }
+            else if tk == 8 { styles[base + 0] = 1  styles[base + 3] = 1 }
+            else if tk == 9 { styles[base + 0] = 4  styles[base + 10] = 4  styles[base + 11] = 4 }
+            else if tk == 10 { styles[base + 0] = 5 }
+            else if tk == 11 { styles[base + 0] = 6  styles[base + 8] = 6  styles[base + 9] = 3 }
+            else if tk == 12 { styles[base + 0] = 6  styles[base + 8] = 6  styles[base + 9] = 3  styles[base + 4] = 1 }
+            else if tk == 13 { styles[base + 1] = default_link }
+            else if tk == 14 { styles[base + 4] = 1 }
+            else if tk == 15 { styles[base + 2] = 15856889  styles[base + 1] = 12456534  styles[base + 8] = 3 }
+            else if tk == 16 { styles[base + 0] = 1  styles[base + 2] = 15856889  styles[base + 8] = 10  styles[base + 9] = 8  styles[base + 10] = 6  styles[base + 11] = 6  styles[base + 14] = 6 }
+            else if tk == 17 { styles[base + 0] = 7  styles[base + 2] = 15396850  styles[base + 12] = 13554905  styles[base + 13] = 1  styles[base + 14] = 5  styles[base + 8] = 10  styles[base + 9] = 4 }
+            else if tk == 18 { styles[base + 0] = 1  styles[base + 10] = 8  styles[base + 11] = 8 }
 
             // Apply HTML presentational attributes (bgcolor, align)
             if dom_bg_attr[nid] >= 0 && dark_mode == 0 {
@@ -634,6 +587,7 @@ fn dom_compute_styles(
         if styles[base + 3] < 0 { styles[base + 3] = 0 }
         if styles[base + 4] < 0 { styles[base + 4] = 0 }
         if styles[base + 5] < 0 { styles[base + 5] = 0 }
+        }
     }
 }
 
@@ -673,11 +627,12 @@ fn dom_extract_attr(raw: &VecI64, ts: i64, te: i64, aname: &VecI64, dst: &mut Ve
     let mut k = ts
     while k < te && dom_is_ws(raw[k]) == 0 { k += 1 }
     while k < te {
-        while k < te && dom_is_ws(raw[k]) == 1 { k += 1 }
+        while k < te && (dom_is_ws(raw[k]) == 1 || raw[k] == 47) { k += 1 }
         if k >= te { break }
         let ns = k
         while k < te && raw[k] != 61 && dom_is_ws(raw[k]) == 0 && raw[k] != 47 { k += 1 }
         let ne = k
+        if ne == ns { k += 1  continue }
         while k < te && dom_is_ws(raw[k]) == 1 { k += 1 }
         let mut vs = k
         let mut ve = k
