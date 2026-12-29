@@ -1,12 +1,10 @@
 // ============================================================================
-// browser/punkweb.pnk — punkWeb 0.9 (100.0% NATIVE PUNK WEB BROWSER)
+// browser/punkweb.pnk — punkWeb 1.0 (100.0% NATIVE PUNK WEB ENGINE)
+// - Phase 1: Real HTML5 DOM Tree + CSS Cascade + Box Model + Flexbox + Tables
+// - Phase 2: Native Vector SVG Rasterizer + PNG (DEFLATE) + Baseline JPEG
+// - Phase 3: Native JavaScript Interpreter + Live DOM API (getElementById, onclick)
 // - ZERO curl, ZERO OpenSSL, ZERO FreeType, ZERO libX11, ZERO libc!
-// - punkSans: 100% native vector SDF anti-aliased proportional font (2 sizes)
-// - Native DNS (RFC 1035) + HTTP/1.1 + TLS 1.3 (X25519 + ChaCha20-Poly1305)
-// - Dynamic full-screen window resize (ConfigureNotify + x11_blit_wh)
-// - True inline word-wrap layout, clickable <a href> links, Light/Dark mode
-// - 0.0% CPU idle (blocking X11 event loop)
-// Usage: ./punk browser/punkweb.pnk /tmp/punkweb && /tmp/punkweb "$XAUTHORITY"
+// Usage: ./punkc browser/punkweb.pnk /tmp/punkweb && /tmp/punkweb "$XAUTHORITY"
 // ============================================================================
 
 import "font.pnk"
@@ -14,6 +12,10 @@ import "net.pnk"
 import "png.pnk"
 import "css.pnk"
 import "jpeg.pnk"
+import "dom.pnk"
+import "svg.pnk"
+import "js.pnk"
+import "layout.pnk"
 
 fn rgb(r: i64, g: i64, b: i64) -> i64 {
     return ((r & 255) << 16) | ((g & 255) << 8) | (b & 255)
@@ -745,7 +747,157 @@ fn resolve_url(base_url: &VecI64, link_chars: &VecI64, lstart: i64, llen: i64, o
     for j in 0..llen { vec_push(out, link_chars[lstart + j]) }
 }
 
-fn load_live_url(url: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI64, tok_starts: &mut VecI64, tok_lens: &mut VecI64, tok_kinds: &mut VecI64, tok_links: &mut VecI64, tok_cols: &mut VecI64, tok_aligns: &mut VecI64, link_chars: &mut VecI64, link_starts: &mut VecI64, link_lens: &mut VecI64, img_pix: &mut VecI64, img_pstarts: &mut VecI64, img_ws: &mut VecI64, img_hs: &mut VecI64, form_action: &mut VecI64, form_param: &mut VecI64, css_sheet: &mut VecI64) -> i64 {
+fn push_bytes(dst: &mut VecI64, s: &VecI64) -> void {
+    for i in 0..vec_len(s) { vec_push(dst, s[i]) }
+}
+
+fn build_demo_html(out: &mut VecI64) -> void {
+    vec_clear(out)
+    let p1 = bytes("<html><head><title>punkWeb 1.0 Engine Demo</title><style>")
+    let p2 = bytes("body { background-color: #f8fafc; color: #0f172a; }")
+    let p3 = bytes(".hero { background-color: #1e293b; color: #ffffff; padding: 18px; border-radius: 10px; margin-bottom: 14px; }")
+    let p4 = bytes(".row { display: flex; margin-bottom: 14px; }")
+    let p5 = bytes(".card { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; width: 280px; }")
+    let p6 = bytes(".badge { background-color: #dbeafe; color: #1d4ed8; padding: 4px; border-radius: 6px; font-weight: bold; }")
+    let p7 = bytes(".btn { background-color: #2563eb; color: #ffffff; padding: 10px; border-radius: 6px; font-weight: bold; }")
+    let p8 = bytes("#status { background-color: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7; padding: 12px; border-radius: 8px; font-weight: bold; margin-bottom: 12px; }")
+    let p9 = bytes("</style></head><body>")
+    let p10 = bytes("<div class=\"hero\"><h1>punkWeb 1.0 - 100% Native Web Engine</h1><p>DOM Tree + CSS Cascade + Box Model + Flexbox + Tables + Native SVG + Native JavaScript in 0 libc.</p></div>")
+    let p11 = bytes("<div id=\"status\">JS Status: Waiting for script...</div>")
+    let p12 = bytes("<div class=\"row\">")
+    let p13 = bytes("<div class=\"card\"><svg viewBox=\"0 0 24 24\" width=\"32\" height=\"32\"><circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"#2563eb\"/><polygon points=\"10,7 18,12 10,17\" fill=\"#ffffff\"/></svg><h3>Phase 1: DOM + CSS + Flex</h3><p>Real DOM tree, class/ID selectors, box model, padding, borders, Flexbox rows and HTML tables.</p></div>")
+    let p14 = bytes("<div class=\"card\"><svg viewBox=\"0 0 24 24\" width=\"32\" height=\"32\"><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"#10b981\"/><path d=\"M6 12 L10 16 L18 8 L16 6 L10 12 L8 10 Z\" fill=\"#ffffff\"/></svg><h3>Phase 2: SVG + PNG + JPEG</h3><p>100% native vector SVG path/shape rasterizer, DEFLATE PNG, and Baseline JPEG decoder.</p></div>")
+    let p15 = bytes("<div class=\"card\"><svg viewBox=\"0 0 24 24\" width=\"32\" height=\"32\"><circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"#f59e0b\"/><rect x=\"9\" y=\"6\" width=\"6\" height=\"12\" fill=\"#ffffff\"/></svg><h3>Phase 3: Native JS + DOM</h3><p>Click the interactive buttons below to mutate this live DOM using punk native JavaScript!</p></div>")
+    let p16 = bytes("</div>")
+    let p17 = bytes("<div class=\"row\">")
+    let p18 = bytes("<div class=\"btn\" onclick=\"clicks += 1; document.getElementById('status').textContent = 'Interactive JS Clicks: ' + clicks; document.getElementById('status').style.backgroundColor = '#dbeafe'; document.getElementById('status').style.color = '#1e40af';\">Click Me (JS Counter)</div>")
+    let p19 = bytes("<div class=\"btn\" style=\"background-color: #059669;\" onclick=\"document.getElementById('status').textContent = 'DOM Style Mutated Live by Native JS!'; document.getElementById('status').style.backgroundColor = '#fef3c7'; document.getElementById('status').style.color = '#92400e';\">Change Theme (JS Style)</div>")
+    let p20 = bytes("</div>")
+    let p21 = bytes("<table width=\"100%\"><tr bgcolor=\"#ff6600\"><td><b>Module</b></td><td><b>Engine Component</b></td><td><b>External Deps</b></td></tr>")
+    let p22 = bytes("<tr bgcolor=\"#ffffff\"><td>dom.pnk + layout.pnk</td><td>HTML5 DOM + CSS Cascade + Flexbox + Tables</td><td>0 (100% punk)</td></tr>")
+    let p23 = bytes("<tr bgcolor=\"#f1f5f9\"><td>svg.pnk + png.pnk + jpeg.pnk</td><td>Vector SVG + DEFLATE PNG + Baseline JPEG</td><td>0 (100% punk)</td></tr>")
+    let p24 = bytes("<tr bgcolor=\"#ffffff\"><td>js.pnk + net.pnk</td><td>Native JS Interpreter + TLS 1.3 + DNS</td><td>0 (100% punk)</td></tr></table>")
+    let p25 = bytes("<script>var clicks = 0; var el = document.getElementById('status'); el.textContent = 'Native JS Engine Active! (0 V8, 0 QuickJS) - Click a button below!';</script></body></html>")
+    push_bytes(out, &p1)  push_bytes(out, &p2)  push_bytes(out, &p3)  push_bytes(out, &p4)  push_bytes(out, &p5)
+    push_bytes(out, &p6)  push_bytes(out, &p7)  push_bytes(out, &p8)  push_bytes(out, &p9)  push_bytes(out, &p10)
+    push_bytes(out, &p11) push_bytes(out, &p12) push_bytes(out, &p13) push_bytes(out, &p14) push_bytes(out, &p15)
+    push_bytes(out, &p16) push_bytes(out, &p17) push_bytes(out, &p18) push_bytes(out, &p19) push_bytes(out, &p20)
+    push_bytes(out, &p21) push_bytes(out, &p22) push_bytes(out, &p23) push_bytes(out, &p24) push_bytes(out, &p25)
+}
+
+fn load_dom_url(
+    url: &VecI64,
+    dom_str: &mut VecI64, dom_kind: &mut VecI64, dom_tag_s: &mut VecI64, dom_tag_l: &mut VecI64,
+    dom_parent: &mut VecI64, dom_first: &mut VecI64, dom_last: &mut VecI64, dom_next: &mut VecI64,
+    dom_id_s: &mut VecI64, dom_id_l: &mut VecI64, dom_cls_s: &mut VecI64, dom_cls_l: &mut VecI64,
+    dom_href_s: &mut VecI64, dom_href_l: &mut VecI64, dom_sty_s: &mut VecI64, dom_sty_l: &mut VecI64,
+    dom_bg_attr: &mut VecI64, dom_oc_s: &mut VecI64, dom_oc_l: &mut VecI64, dom_extra: &mut VecI64,
+    rule_str: &mut VecI64, rule_kind: &mut VecI64, rule_sel_s: &mut VecI64, rule_sel_l: &mut VecI64, rule_decl_s: &mut VecI64, rule_decl_l: &mut VecI64,
+    img_pix: &mut VecI64, img_pstarts: &mut VecI64, img_ws: &mut VecI64, img_hs: &mut VecI64,
+    svg_pix: &mut VecI64, svg_pstarts: &mut VecI64, svg_ws: &mut VecI64, svg_hs: &mut VecI64,
+    js_str: &mut VecI64, js_vpool: &mut VecI64, js_vns: &mut VecI64, js_vnl: &mut VecI64, js_vty: &mut VecI64, js_vval: &mut VecI64, js_vlen: &mut VecI64,
+    form_action: &mut VecI64, form_param: &mut VecI64, page_title: &mut VecI64
+) -> i64 {
+    vec_clear(img_pix)  vec_clear(img_pstarts)  vec_clear(img_ws)  vec_clear(img_hs)
+    vec_clear(svg_pix)  vec_clear(svg_pstarts)  vec_clear(svg_ws)  vec_clear(svg_hs)
+    vec_clear(js_str)   vec_clear(js_vpool)     vec_clear(js_vns)  vec_clear(js_vnl)
+    vec_clear(js_vty)   vec_clear(js_vval)      vec_clear(js_vlen)
+
+    let mut raw = vec_new()
+    let mut n = 0
+    // Built-in punk://demo URL?
+    if vec_len(url) >= 7 && url[0] == 112 && url[1] == 117 && url[2] == 110 && url[3] == 107 && url[4] == 58 {
+        build_demo_html(&mut raw)
+        n = vec_len(&raw)
+    } else {
+        n = punk_fetch_url(url, &mut raw)
+    }
+    if n <= 0 {
+        let err_h = bytes("<html><head><title>Connection Error</title></head><body><h1>Could not load URL</h1><p>Native TLS 1.3 / DNS request failed.</p></body></html>")
+        push_bytes(&mut raw, &err_h)
+    }
+
+    let mut img_chars = vec_new()
+    let mut img_starts = vec_new()
+    let mut img_lens = vec_new()
+    let mut svg_pool = vec_new()
+    let mut svg_starts = vec_new()
+    let mut svg_lens = vec_new()
+    let mut js_pool = vec_new()
+    let mut js_starts = vec_new()
+    let mut js_lens = vec_new()
+
+    dom_parse_html(&raw, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, rule_str, rule_kind, rule_sel_s, rule_sel_l, rule_decl_s, rule_decl_l, &mut img_chars, &mut img_starts, &mut img_lens, &mut svg_pool, &mut svg_starts, &mut svg_lens, &mut js_pool, &mut js_starts, &mut js_lens, form_action, form_param, page_title)
+
+    // Fetch up to 2 external <link rel="stylesheet" href="..."> over native TLS 1.3!
+    let lp_pat = bytes("rel=\"stylesheet\"")
+    let lp_pos = find_substr(&raw, &lp_pat)
+    if lp_pos >= 0 && n > 0 {
+        let mut ls = lp_pos
+        while ls > 0 && raw[ls] != 60 { ls -= 1 }
+        let mut le = lp_pos
+        while le < vec_len(&raw) && raw[le] != 62 { le += 1 }
+        let a_hr = bytes("href")
+        let mut css_href = vec_new()
+        if extract_attr(&raw, ls, le, &a_hr, &mut css_href) > 0 {
+            let mut css_url = vec_new()
+            resolve_url(url, &css_href, 0, vec_len(&css_href), &mut css_url)
+            let mut css_raw = vec_new()
+            let cn = punk_fetch_url(&css_url, &mut css_raw)
+            if cn > 0 { css_parse_rules(&css_raw, 0, cn, rule_str, rule_kind, rule_sel_s, rule_sel_l, rule_decl_s, rule_decl_l) }
+        }
+    }
+
+    // Rasterize all inline <svg> vector graphics natively!
+    let nsvg = vec_len(&svg_starts)
+    let mut sdim = vec_filled(2, 0)
+    for si in 0..nsvg {
+        let pstart = svg_rasterize(&svg_pool, svg_starts[si], svg_lens[si], svg_pix, &mut sdim, rgb(30, 41, 59))
+        vec_push(svg_pstarts, pstart)
+        vec_push(svg_ws, sdim[0])
+        vec_push(svg_hs, sdim[1])
+    }
+
+    // Download & decode up to 6 PNG / Baseline JPEG / SVG images natively over TLS 1.3!
+    let mut nimg = vec_len(&img_starts)
+    if nimg > 6 { nimg = 6 }
+    let mut ii = 0
+    while ii < nimg {
+        let mut iurl = vec_new()
+        resolve_url(url, &img_chars, img_starts[ii], img_lens[ii], &mut iurl)
+        let mut iraw = vec_new()
+        let in_b = punk_fetch_url(&iurl, &mut iraw)
+        let pstart = vec_len(img_pix)
+        let mut iw = 0
+        let mut ih = 0
+        if in_b > 33 {
+            let mut dec = vec_new()
+            let mut meta = vec_filled(2, 0)
+            let mut ok_d = -1
+            if iraw[0] == 137 && iraw[1] == 80 { ok_d = png_decode(&iraw, &mut dec, &mut meta) }
+            else if iraw[0] == 255 && iraw[1] == 216 { ok_d = jpeg_decode(&iraw, &mut dec, &mut meta) }
+            if ok_d == 0 {
+                iw = meta[0]
+                ih = meta[1]
+                for k in 0..vec_len(&dec) { vec_push(img_pix, dec[k]) }
+            }
+        }
+        vec_push(img_pstarts, pstart)
+        vec_push(img_ws, iw)
+        vec_push(img_hs, ih)
+        ii += 1
+    }
+
+    // Execute inline <script> blocks against live DOM (Phase 3)!
+    let njs = vec_len(&js_starts)
+    for ji in 0..njs {
+        let _mut = js_exec(&js_pool, js_starts[ji], js_starts[ji] + js_lens[ji], js_str, js_vpool, js_vns, js_vnl, js_vty, js_vval, js_vlen, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, page_title)
+    }
+
+    return n
+}
+
+fn load_live_url_unused(url: &VecI64, page_title: &mut VecI64, doc_chars: &mut VecI64, tok_starts: &mut VecI64, tok_lens: &mut VecI64, tok_kinds: &mut VecI64, tok_links: &mut VecI64, tok_cols: &mut VecI64, tok_aligns: &mut VecI64, link_chars: &mut VecI64, link_starts: &mut VecI64, link_lens: &mut VecI64, img_pix: &mut VecI64, img_pstarts: &mut VecI64, img_ws: &mut VecI64, img_hs: &mut VecI64, form_action: &mut VecI64, form_param: &mut VecI64, css_sheet: &mut VecI64) -> i64 {
     vec_clear(img_pix)
     vec_clear(img_pstarts)
     vec_clear(img_ws)
@@ -896,7 +1048,175 @@ fn keycode_to_ascii(kc: i64, shift: i64) -> i64 {
     return 0
 }
 
-fn render_browser(fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64, fd: i64, pix: i64, win: i64, gc: i64, cur_url: &VecI64, url_focus: i64, page_title: &VecI64, doc_chars: &VecI64, tok_starts: &VecI64, tok_lens: &VecI64, tok_kinds: &VecI64, tok_links: &VecI64, tok_cols: &VecI64, tok_aligns: &VecI64, css_sheet: &VecI64, link_count: i64, img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64, input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64, scroll_px: i64, fetched_bytes: i64, loading: i64, dark_mode: i64, cur_tab: i64, tab_cnt: i64, hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_lid: &mut VecI64) -> i64 {
+fn render_dom_browser(
+    fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64,
+    fd: i64, pix: i64, win: i64, gc: i64, cur_url: &VecI64, url_focus: i64, page_title: &VecI64,
+    dom_str: &VecI64, dom_kind: &VecI64, dom_tag_s: &VecI64, dom_tag_l: &VecI64,
+    dom_parent: &VecI64, dom_first: &VecI64, dom_next: &VecI64, dom_href_s: &VecI64, dom_href_l: &VecI64,
+    dom_oc_l: &VecI64, dom_extra: &VecI64,
+    styles: &VecI64, box_x: &VecI64, box_y: &VecI64, box_w: &VecI64, box_h: &VecI64,
+    img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64,
+    svg_pix: &VecI64, svg_pstarts: &VecI64, svg_ws: &VecI64, svg_hs: &VecI64,
+    input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64,
+    scroll_px: i64, doc_h: i64, fetched_bytes: i64, nrules: i64, loading: i64, dark_mode: i64, cur_tab: i64, tab_cnt: i64,
+    hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_nid: &mut VecI64
+) -> void {
+    vec_clear(hit_x0)  vec_clear(hit_y0)  vec_clear(hit_x1)  vec_clear(hit_y1)  vec_clear(hit_nid)
+    input_box[0] = -1  input_box[1] = -1  input_box[2] = -1  input_box[3] = -1
+
+    let mut c_canvas = rgb(248, 250, 252)
+    let mut c_page   = rgb(255, 255, 255)
+    let mut c_chrome = rgb(241, 245, 249)
+    let mut c_tab    = rgb(255, 255, 255)
+    let mut c_btn    = rgb(226, 232, 240)
+    let mut c_border = rgb(203, 213, 225)
+    let mut c_input  = rgb(255, 255, 255)
+    let mut c_text   = rgb(30, 41, 59)
+    let mut c_muted  = rgb(100, 116, 139)
+    let mut c_head   = rgb(15, 23, 42)
+    let mut c_link   = rgb(37, 99, 235)
+
+    if dark_mode == 1 {
+        c_canvas = rgb(11, 15, 25)
+        c_page   = rgb(20, 27, 43)
+        c_chrome = rgb(17, 23, 37)
+        c_tab    = rgb(28, 38, 60)
+        c_btn    = rgb(32, 44, 68)
+        c_border = rgb(44, 58, 86)
+        c_input  = rgb(12, 17, 29)
+        c_text   = rgb(226, 232, 240)
+        c_muted  = rgb(148, 163, 184)
+        c_head   = rgb(248, 250, 252)
+        c_link   = rgb(96, 165, 250)
+    }
+
+    let vp_y0 = 114
+    let vp_y1 = fb_h - 28
+    fb_rect(fb, fb_w, fb_h, 0, 0, fb_w, fb_h, c_canvas)
+    fb_rect(fb, fb_w, fb_h, 0, 112, fb_w, vp_y1 - 110, c_page)
+
+    // Pass 2: Paint DOM + CSS Box Model + Flexbox + Tables + SVG + PNG/JPEG!
+    if loading == 0 && vec_len(dom_kind) > 0 && vec_len(box_x) == vec_len(dom_kind) {
+        paint_node(0, scroll_px, vp_y0, vp_y1, 0, -1, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_next, dom_href_s, dom_href_l, dom_oc_l, dom_extra, styles, box_x, box_y, box_w, box_h, fb, fb_w, fb_h, body_a, body_w, head_a, head_w, img_pix, img_pstarts, img_ws, img_hs, svg_pix, svg_pstarts, svg_ws, svg_hs, input_buf, input_focus, input_box, hit_x0, hit_y0, hit_x1, hit_y1, hit_nid)
+    }
+
+    // Chrome-style Multi-Tab Strip (drawn over viewport top so scrolling never bleeds into chrome!)
+    fb_rect(fb, fb_w, fb_h, 0, 0, fb_w, 38, c_chrome)
+    fb_rect(fb, fb_w, fb_h, 0, 37, fb_w, 1, c_border)
+    let mut ti = 0
+    while ti < tab_cnt {
+        let tx = 10 + ti * 188
+        if ti == cur_tab {
+            fb_rrect(fb, fb_w, fb_h, tx, 6, 182, 32, c_tab)
+            fb_rect(fb, fb_w, fb_h, tx + 8, 6, 166, 2, rgb(37, 99, 235))
+            if loading == 1 {
+                let t_ld = bytes("Loading...")
+                let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, &t_ld, 1, rgb(217, 119, 6))
+            } else if vec_len(page_title) > 0 {
+                let mut tlim = vec_len(page_title)
+                if tlim > 19 { tlim = 19 }
+                let _w = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, page_title, 0, tlim, 1, c_head, 0, fb_h)
+            } else {
+                let t_def = bytes("New Tab")
+                let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, &t_def, 1, c_head)
+            }
+        } else {
+            fb_rrect(fb, fb_w, fb_h, tx, 8, 182, 28, c_btn)
+            let t_lbl = bytes("Tab ")
+            let lw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 12, 13, &t_lbl, 0, c_muted)
+            let _nw = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, tx + 12 + lw, 13, ti + 1, c_muted)
+        }
+        if tab_cnt > 1 {
+            let _xw = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, tx + 164, 12, 120, c_muted, 0, fb_h)
+        }
+        ti += 1
+    }
+    if tab_cnt < 4 {
+        let px = 10 + tab_cnt * 188 + 4
+        fb_rrect(fb, fb_w, fb_h, px, 8, 28, 26, c_btn)
+        let _pw = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, px + 9, 11, 43, c_head, 0, fb_h)
+    }
+
+    fb_rrect(fb, fb_w, fb_h, fb_w - 116, 7, 102, 24, c_btn)
+    if dark_mode == 1 {
+        let tm = bytes("Light Mode")
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 102, 10, &tm, 0, c_head)
+    } else {
+        let tm = bytes("Dark Mode")
+        let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 100, 10, &tm, 0, c_head)
+    }
+
+    // Navigation Bar
+    fb_rect(fb, fb_w, fb_h, 0, 38, fb_w, 42, c_tab)
+    fb_rect(fb, fb_w, fb_h, 0, 79, fb_w, 1, c_border)
+    fb_rrect(fb, fb_w, fb_h, 14, 45, 30, 28, c_btn)
+    let _b1 = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 24, 50, 60, c_text, 0, fb_h)
+    fb_rrect(fb, fb_w, fb_h, 48, 45, 30, 28, c_btn)
+    let _b2 = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 59, 50, 62, c_text, 0, fb_h)
+    fb_rrect(fb, fb_w, fb_h, 82, 45, 30, 28, c_btn)
+    let _b3 = draw_char_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 92, 50, 82, c_link, 0, fb_h)
+
+    let ab_x = 122
+    let ab_w = fb_w - 196
+    let mut ab_bd = c_border
+    if url_focus == 1 { ab_bd = rgb(37, 99, 235) }
+    fb_rrect(fb, fb_w, fb_h, ab_x, 45, ab_w, 28, c_input)
+    fb_border(fb, fb_w, fb_h, ab_x, 45, ab_w, 28, ab_bd)
+    fb_rrect(fb, fb_w, fb_h, ab_x + 10, 53, 8, 12, rgb(22, 163, 74))
+    let mut ulen = vec_len(cur_url)
+    if ulen > 110 { ulen = 110 }
+    let uw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, ab_x + 26, 50, cur_url, 0, ulen, 0, c_head, 0, fb_h)
+    if url_focus == 1 { fb_rect(fb, fb_w, fb_h, ab_x + 26 + uw + 1, 50, 2, 17, rgb(37, 99, 235)) }
+
+    fb_rrect(fb, fb_w, fb_h, fb_w - 64, 45, 50, 28, rgb(37, 99, 235))
+    let s_go = bytes("Go")
+    let _wg = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 48, 50, &s_go, 1, rgb(255, 255, 255))
+
+    // Bookmarks Bar (6 bookmarks including punk Demo!)
+    fb_rect(fb, fb_w, fb_h, 0, 80, fb_w, 32, c_chrome)
+    fb_rect(fb, fb_w, fb_h, 0, 111, fb_w, 1, c_border)
+    for i in 0..6 {
+        let bx = 14 + i * 134
+        fb_rrect(fb, fb_w, fb_h, bx, 85, 126, 22, c_tab)
+        fb_border(fb, fb_w, fb_h, bx, 85, 126, 22, c_border)
+        if i == 0      { let b = bytes("punk Demo")    let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 20, 87, &b, 1, rgb(22, 163, 74)) }
+        else if i == 1 { let b = bytes("Hacker News")  let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 16, 87, &b, 0, c_text) }
+        else if i == 2 { let b = bytes("Google")       let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 36, 87, &b, 0, c_link) }
+        else if i == 3 { let b = bytes("Wikipedia")    let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 26, 87, &b, 0, c_text) }
+        else if i == 4 { let b = bytes("DuckDuckGo")   let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 18, 87, &b, 0, c_text) }
+        else           { let b = bytes("punk GitHub")  let _w = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 18, 87, &b, 0, c_link) }
+    }
+
+    // Scrollbar
+    let vp_h = vp_y1 - vp_y0
+    if doc_h > vp_h {
+        fb_rect(fb, fb_w, fb_h, fb_w - 12, vp_y0 + 4, 6, vp_h - 8, c_chrome)
+        let mut ty = vp_y0 + 4 + (scroll_px * (vp_h - 56)) / doc_h
+        if ty > vp_y1 - 48 { ty = vp_y1 - 48 }
+        fb_rrect(fb, fb_w, fb_h, fb_w - 12, ty, 6, 44, c_border)
+    }
+
+    // Status Bar
+    let sy = fb_h - 26
+    fb_rect(fb, fb_w, fb_h, 0, sy, fb_w, 26, c_chrome)
+    fb_rect(fb, fb_w, fb_h, 0, sy, fb_w, 1, c_border)
+    let s1 = bytes("DOM: ")
+    let w1 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 16, sy + 4, &s1, 0, rgb(22, 163, 74))
+    let w2 = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, 16 + w1, sy + 4, vec_len(dom_kind), c_text)
+    let s2 = bytes("  |  CSS Rules: ")
+    let w3 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 16 + w1 + w2, sy + 4, &s2, 0, c_muted)
+    let w4 = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, 16 + w1 + w2 + w3, sy + 4, nrules, c_link)
+    let s3 = bytes("  |  SVGs: ")
+    let w5 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, 16 + w1 + w2 + w3 + w4, sy + 4, &s3, 0, c_muted)
+    let _w6 = draw_num_aa(fb, fb_w, fb_h, body_a, body_w, 16 + w1 + w2 + w3 + w4 + w5, sy + 4, vec_len(svg_ws), c_text)
+    let s4 = bytes("punkWeb 1.0 (DOM+CSS+Flex+SVG+JS | 0 libc)")
+    let _w7 = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, fb_w - 340, sy + 4, &s4, 0, c_muted)
+
+    x11_blit_wh(fd, pix, gc, fb, fb_w, fb_h)
+    x_copy_area(fd, pix, win, gc, fb_w, fb_h)
+}
+
+fn render_browser_unused(fb: &mut VecI64, fb_w: i64, fb_h: i64, body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64, fd: i64, pix: i64, win: i64, gc: i64, cur_url: &VecI64, url_focus: i64, page_title: &VecI64, doc_chars: &VecI64, tok_starts: &VecI64, tok_lens: &VecI64, tok_kinds: &VecI64, tok_links: &VecI64, tok_cols: &VecI64, tok_aligns: &VecI64, css_sheet: &VecI64, link_count: i64, img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64, input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64, scroll_px: i64, fetched_bytes: i64, loading: i64, dark_mode: i64, cur_tab: i64, tab_cnt: i64, hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_lid: &mut VecI64) -> i64 {
     vec_clear(hit_x0)
     vec_clear(hit_y0)
     vec_clear(hit_x1)
@@ -1280,7 +1600,7 @@ fn main() -> i64 {
     w_u32(fd, rgb(255, 255, 255))
     w_u32(fd, 163845)
 
-    let wtitle = bytes("punkWeb 0.9 ")
+    let wtitle = bytes("punkWeb 1.0 ")
     sys_write_byte(fd, 18)
     sys_write_byte(fd, 0)
     w_u16(fd, 9)
@@ -1318,25 +1638,63 @@ fn main() -> i64 {
     // Allocate 29MB RAM framebuffer once (covers up to 2560x1440 2K dynamically!)
     let mut fb = vec_filled(3686400, rgb(255, 255, 255))
 
-    let mut cur_url = bytes("https://www.google.es")
-    let mut prev_url = bytes("https://en.wikipedia.org/wiki/Linux")
-    let mut next_url = bytes("https://html.duckduckgo.com/html/")
+    let mut cur_url = bytes("punk://demo")
+    let mut prev_url = bytes("https://news.ycombinator.com")
+    let mut next_url = bytes("https://www.google.es")
     let mut page_title = vec_new()
-    let mut doc_chars = vec_new()
-    let mut tok_starts = vec_new()
-    let mut tok_lens = vec_new()
-    let mut tok_kinds = vec_new()
-    let mut tok_links = vec_new()
-    let mut tok_cols = vec_new()
-    let mut tok_aligns = vec_new()
-    let mut css_sheet = vec_filled(6, -1)
-    let mut link_chars = vec_new()
-    let mut link_starts = vec_new()
-    let mut link_lens = vec_new()
+
+    // Phase 1: DOM + CSS + Layout Arenas
+    let mut dom_str = vec_new()
+    let mut dom_kind = vec_new()
+    let mut dom_tag_s = vec_new()
+    let mut dom_tag_l = vec_new()
+    let mut dom_parent = vec_new()
+    let mut dom_first = vec_new()
+    let mut dom_last = vec_new()
+    let mut dom_next = vec_new()
+    let mut dom_id_s = vec_new()
+    let mut dom_id_l = vec_new()
+    let mut dom_cls_s = vec_new()
+    let mut dom_cls_l = vec_new()
+    let mut dom_href_s = vec_new()
+    let mut dom_href_l = vec_new()
+    let mut dom_sty_s = vec_new()
+    let mut dom_sty_l = vec_new()
+    let mut dom_bg_attr = vec_new()
+    let mut dom_oc_s = vec_new()
+    let mut dom_oc_l = vec_new()
+    let mut dom_extra = vec_new()
+    let mut rule_str = vec_new()
+    let mut rule_kind = vec_new()
+    let mut rule_sel_s = vec_new()
+    let mut rule_sel_l = vec_new()
+    let mut rule_decl_s = vec_new()
+    let mut rule_decl_l = vec_new()
+    let mut styles = vec_new()
+    let mut box_x = vec_new()
+    let mut box_y = vec_new()
+    let mut box_w = vec_new()
+    let mut box_h = vec_new()
+
+    // Phase 2: Raster PNG/JPEG & Vector SVG Pixel Pools
     let mut img_pix = vec_new()
     let mut img_pstarts = vec_new()
     let mut img_ws = vec_new()
     let mut img_hs = vec_new()
+    let mut svg_pix = vec_new()
+    let mut svg_pstarts = vec_new()
+    let mut svg_ws = vec_new()
+    let mut svg_hs = vec_new()
+
+    // Phase 3: Native JS Runtime State
+    let mut js_str = vec_new()
+    let mut js_vpool = vec_new()
+    let mut js_vns = vec_new()
+    let mut js_vnl = vec_new()
+    let mut js_vty = vec_new()
+    let mut js_vval = vec_new()
+    let mut js_vlen = vec_new()
+
     let mut form_action = vec_new()
     let mut form_param = vec_new()
     let mut input_buf = vec_new()
@@ -1345,7 +1703,7 @@ fn main() -> i64 {
     let mut hit_y0 = vec_new()
     let mut hit_x1 = vec_new()
     let mut hit_y1 = vec_new()
-    let mut hit_lid = vec_new()
+    let mut hit_nid = vec_new()
 
     let mut scroll_px = 0
     let mut doc_h = 500
@@ -1354,26 +1712,41 @@ fn main() -> i64 {
     let mut dark_mode = 0
     let mut cur_tab = 0
     let mut tab_cnt = 1
-    let mut tab0_u = bytes("https://www.google.es")
-    let mut tab1_u = bytes("https://en.wikipedia.org/wiki/Linux")
-    let mut tab2_u = bytes("https://news.ycombinator.com")
-    let mut tab3_u = bytes("https://github.com/punklang-dev/punk")
+    let mut tab0_u = bytes("punk://demo")
+    let mut tab1_u = bytes("https://news.ycombinator.com")
+    let mut tab2_u = bytes("https://www.google.es")
+    let mut tab3_u = bytes("https://en.wikipedia.org/wiki/Linux")
     let mut fetched_bytes = 0
     let mut need_fetch = 1
+    let mut need_layout = 0
     let mut dirty = 1
 
     while true {
         if need_fetch == 1 {
-            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 1, dark_mode, cur_tab, tab_cnt, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
-            fetched_bytes = load_live_url(&cur_url, &mut page_title, &mut doc_chars, &mut tok_starts, &mut tok_lens, &mut tok_kinds, &mut tok_links, &mut tok_cols, &mut tok_aligns, &mut link_chars, &mut link_starts, &mut link_lens, &mut img_pix, &mut img_pstarts, &mut img_ws, &mut img_hs, &mut form_action, &mut form_param, &mut css_sheet)
+            render_dom_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &dom_str, &dom_kind, &dom_tag_s, &dom_tag_l, &dom_parent, &dom_first, &dom_next, &dom_href_s, &dom_href_l, &dom_oc_l, &dom_extra, &styles, &box_x, &box_y, &box_w, &box_h, &img_pix, &img_pstarts, &img_ws, &img_hs, &svg_pix, &svg_pstarts, &svg_ws, &svg_hs, &input_buf, input_focus, &mut input_box, scroll_px, doc_h, fetched_bytes, vec_len(&rule_kind), 1, dark_mode, cur_tab, tab_cnt, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_nid)
+            fetched_bytes = load_dom_url(&cur_url, &mut dom_str, &mut dom_kind, &mut dom_tag_s, &mut dom_tag_l, &mut dom_parent, &mut dom_first, &mut dom_last, &mut dom_next, &mut dom_id_s, &mut dom_id_l, &mut dom_cls_s, &mut dom_cls_l, &mut dom_href_s, &mut dom_href_l, &mut dom_sty_s, &mut dom_sty_l, &mut dom_bg_attr, &mut dom_oc_s, &mut dom_oc_l, &mut dom_extra, &mut rule_str, &mut rule_kind, &mut rule_sel_s, &mut rule_sel_l, &mut rule_decl_s, &mut rule_decl_l, &mut img_pix, &mut img_pstarts, &mut img_ws, &mut img_hs, &mut svg_pix, &mut svg_pstarts, &mut svg_ws, &mut svg_hs, &mut js_str, &mut js_vpool, &mut js_vns, &mut js_vnl, &mut js_vty, &mut js_vval, &mut js_vlen, &mut form_action, &mut form_param, &mut page_title)
             vec_clear(&mut input_buf)
             input_focus = 0
             scroll_px = 0
             need_fetch = 0
+            need_layout = 1
+        }
+        if need_layout == 1 {
+            dom_compute_styles(&dom_str, &dom_kind, &dom_tag_s, &dom_tag_l, &dom_parent, &dom_id_s, &dom_id_l, &dom_cls_s, &dom_cls_l, &dom_sty_s, &dom_sty_l, &dom_bg_attr, &dom_extra, &rule_str, &rule_kind, &rule_sel_s, &rule_sel_l, &rule_decl_s, &rule_decl_l, &mut styles, dark_mode)
+            let nd = vec_len(&dom_kind)
+            vec_clear(&mut box_x)  vec_clear(&mut box_y)  vec_clear(&mut box_w)  vec_clear(&mut box_h)
+            for _ in 0..nd { vec_push(&mut box_x, 0)  vec_push(&mut box_y, 0)  vec_push(&mut box_w, 0)  vec_push(&mut box_h, 0) }
+            let mut lay_w = win_w - 80
+            if lay_w > 980 { lay_w = 980 }
+            if lay_w < 360 { lay_w = 360 }
+            let lay_x = (win_w - lay_w) / 2
+            let end_y = layout_node(0, lay_x, 126, lay_w, 0, &dom_str, &dom_kind, &dom_tag_s, &dom_tag_l, &dom_first, &dom_next, &dom_extra, &styles, &body_w, &head_w, &img_ws, &img_hs, &svg_ws, &svg_hs, &mut box_x, &mut box_y, &mut box_w, &mut box_h)
+            doc_h = end_y - 114 + 60
+            need_layout = 0
             dirty = 1
         }
         if dirty == 1 {
-            doc_h = render_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &doc_chars, &tok_starts, &tok_lens, &tok_kinds, &tok_links, &tok_cols, &tok_aligns, &css_sheet, vec_len(&link_starts), &img_pix, &img_pstarts, &img_ws, &img_hs, &input_buf, input_focus, &mut input_box, scroll_px, fetched_bytes, 0, dark_mode, cur_tab, tab_cnt, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_lid)
+            render_dom_browser(&mut fb, win_w, win_h, &body_a, &body_w, &head_a, &head_w, fd, pix, win, gc, &cur_url, url_focus, &page_title, &dom_str, &dom_kind, &dom_tag_s, &dom_tag_l, &dom_parent, &dom_first, &dom_next, &dom_href_s, &dom_href_l, &dom_oc_l, &dom_extra, &styles, &box_x, &box_y, &box_w, &box_h, &img_pix, &img_pstarts, &img_ws, &img_hs, &svg_pix, &svg_pstarts, &svg_ws, &svg_hs, &input_buf, input_focus, &mut input_box, scroll_px, doc_h, fetched_bytes, vec_len(&rule_kind), 0, dark_mode, cur_tab, tab_cnt, &mut hit_x0, &mut hit_y0, &mut hit_x1, &mut hit_y1, &mut hit_nid)
             dirty = 0
         }
 
@@ -1391,7 +1764,6 @@ fn main() -> i64 {
         if etype == 12 {
             x_copy_area(fd, pix, win, gc, win_w, win_h)
         } else if etype == 22 {
-            // ConfigureNotify: exact X11 offsets are width=[20..21], height=[22..23]!
             let nw = r_u16_le(&ev, 20)
             let nh = r_u16_le(&ev, 22)
             if nw >= 400 && nh >= 300 && nw * nh <= 3686400 && (nw != win_w || nh != win_h) {
@@ -1401,7 +1773,7 @@ fn main() -> i64 {
                 pix = next_rid
                 next_rid += 1
                 x_create_pixmap(fd, root_depth, pix, win, win_w, win_h)
-                dirty = 1
+                need_layout = 1
             }
         } else if etype == 4 {
             let btn = vec_get(&ev, 1)
@@ -1417,9 +1789,8 @@ fn main() -> i64 {
                 input_focus = 0
                 if my >= 6 && my <= 36 && mx >= win_w - 116 && mx <= win_w - 14 {
                     dark_mode = 1 - dark_mode
-                    dirty = 1
+                    need_layout = 1
                 } else if my >= 6 && my <= 36 && mx >= 10 && mx <= 10 + 4 * 188 + 40 {
-                    // Save current tab URL first
                     if cur_tab == 0 { copy_vec(&mut tab0_u, &cur_url) }
                     else if cur_tab == 1 { copy_vec(&mut tab1_u, &cur_url) }
                     else if cur_tab == 2 { copy_vec(&mut tab2_u, &cur_url) }
@@ -1427,7 +1798,6 @@ fn main() -> i64 {
 
                     let plus_x = 10 + tab_cnt * 188 + 4
                     if tab_cnt < 4 && mx >= plus_x && mx <= plus_x + 30 {
-                        // Open new tab!
                         cur_tab = tab_cnt
                         tab_cnt += 1
                         if cur_tab == 1 { copy_vec(&mut cur_url, &tab1_u) }
@@ -1439,7 +1809,6 @@ fn main() -> i64 {
                         if clicked_t >= 0 && clicked_t < tab_cnt {
                             let rel_x = (mx - 10) - clicked_t * 188
                             if tab_cnt > 1 && rel_x >= 158 {
-                                // Close tab
                                 tab_cnt -= 1
                                 if cur_tab >= tab_cnt { cur_tab = tab_cnt - 1 }
                             } else {
@@ -1473,21 +1842,21 @@ fn main() -> i64 {
                         need_fetch = 1
                     }
                 } else if my >= 82 && my <= 110 {
-                    for i in 0..5 {
-                        let bx = 14 + i * 144
-                        if mx >= bx && mx <= bx + 134 {
+                    for i in 0..6 {
+                        let bx = 14 + i * 134
+                        if mx >= bx && mx <= bx + 126 {
                             copy_vec(&mut prev_url, &cur_url)
-                            if i == 0      { let u = bytes("https://en.wikipedia.org/wiki/Linux")  copy_vec(&mut cur_url, &u) }
-                            else if i == 1 { let u = bytes("https://www.google.es")  copy_vec(&mut cur_url, &u) }
-                            else if i == 2 { let u = bytes("https://html.duckduckgo.com/html/")  copy_vec(&mut cur_url, &u) }
-                            else if i == 3 { let u = bytes("https://news.ycombinator.com")  copy_vec(&mut cur_url, &u) }
+                            if i == 0      { let u = bytes("punk://demo")  copy_vec(&mut cur_url, &u) }
+                            else if i == 1 { let u = bytes("https://news.ycombinator.com")  copy_vec(&mut cur_url, &u) }
+                            else if i == 2 { let u = bytes("https://www.google.es")  copy_vec(&mut cur_url, &u) }
+                            else if i == 3 { let u = bytes("https://en.wikipedia.org/wiki/Linux")  copy_vec(&mut cur_url, &u) }
+                            else if i == 4 { let u = bytes("https://html.duckduckgo.com/html/")  copy_vec(&mut cur_url, &u) }
                             else           { let u = bytes("https://github.com/punklang-dev/punk")  copy_vec(&mut cur_url, &u) }
                             need_fetch = 1
                         }
                     }
                 } else if input_box[0] >= 0 && mx >= input_box[0] && mx <= input_box[2] && my >= input_box[1] && my <= input_box[3] {
-                    // Clicked inside on-page Search Box or Search Button!
-                    if mx >= input_box[0] + 425 && vec_len(&input_buf) > 0 {
+                    if mx >= input_box[2] - 90 && vec_len(&input_buf) > 0 {
                         let mut surl = vec_new()
                         build_search_url(&cur_url, &form_action, &form_param, &input_buf, &mut surl)
                         copy_vec(&mut prev_url, &cur_url)
@@ -1498,19 +1867,29 @@ fn main() -> i64 {
                         dirty = 1
                     }
                 } else if my >= 114 && my <= win_h - 28 {
-                    let nh = vec_len(&hit_lid)
-                    let mut h = 0
-                    while h < nh {
+                    let nh = vec_len(&hit_nid)
+                    let mut h = nh - 1
+                    while h >= 0 {
                         if mx >= hit_x0[h] && mx <= hit_x1[h] && my >= hit_y0[h] && my <= hit_y1[h] {
-                            let lid = hit_lid[h]
-                            let mut target = vec_new()
-                            resolve_url(&cur_url, &link_chars, link_starts[lid], link_lens[lid], &mut target)
-                            copy_vec(&mut prev_url, &cur_url)
-                            copy_vec(&mut cur_url, &target)
-                            need_fetch = 1
+                            let hn = hit_nid[h]
+                            if hn < 0 {
+                                // Live JavaScript onclick="..." handler!
+                                let onid = (-hn) - 1
+                                let mut oc_code = vec_new()
+                                for k in 0..dom_oc_l[onid] { vec_push(&mut oc_code, dom_str[dom_oc_s[onid] + k]) }
+                                let mut_r = js_exec(&oc_code, 0, vec_len(&oc_code), &mut js_str, &mut js_vpool, &mut js_vns, &mut js_vnl, &mut js_vty, &mut js_vval, &mut js_vlen, &mut dom_str, &mut dom_kind, &mut dom_tag_s, &mut dom_tag_l, &mut dom_parent, &mut dom_first, &mut dom_last, &mut dom_next, &mut dom_id_s, &mut dom_id_l, &mut dom_cls_s, &mut dom_cls_l, &mut dom_href_s, &mut dom_href_l, &mut dom_sty_s, &mut dom_sty_l, &mut dom_bg_attr, &mut dom_oc_s, &mut dom_oc_l, &mut dom_extra, &mut page_title)
+                                if mut_r == 1 { need_layout = 1 }
+                            } else {
+                                // <a href="..."> navigation!
+                                let mut target = vec_new()
+                                resolve_url(&cur_url, &dom_str, dom_href_s[hn], dom_href_l[hn], &mut target)
+                                copy_vec(&mut prev_url, &cur_url)
+                                copy_vec(&mut cur_url, &target)
+                                need_fetch = 1
+                            }
                             break
                         }
-                        h += 1
+                        h -= 1
                     }
                 }
             }

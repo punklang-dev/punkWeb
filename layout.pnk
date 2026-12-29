@@ -1,0 +1,543 @@
+// ============================================================================
+// browser/layout.pnk — Phase 1: 100% Native Box Model, Flexbox & Table Layout
+// + Z-Order Viewport-Culled Paint Engine (Blink/WebKit style 2-pass engine)
+// ============================================================================
+
+// Measure width of text range dom_str[ts..ts+tl] using punkSans font metrics
+fn lay_text_w(body_w: &VecI64, head_w: &VecI64, dom_str: &VecI64, ts: i64, tl: i64, fsize: i64, bold: i64) -> i64 {
+    if fsize == 1 { return measure_range(head_w, dom_str, ts, tl, 1) }
+    return measure_range(body_w, dom_str, ts, tl, bold)
+}
+
+// Compute intrinsic horizontal width hint for a DOM node (used by table cells & flex items)
+fn lay_intrinsic_w(
+    nid: i64, depth: i64,
+    dom_str: &VecI64, dom_kind: &VecI64, dom_tag_s: &VecI64, dom_tag_l: &VecI64,
+    dom_first: &VecI64, dom_next: &VecI64, dom_extra: &VecI64,
+    styles: &VecI64, body_w: &VecI64, head_w: &VecI64,
+    img_ws: &VecI64, svg_ws: &VecI64
+) -> i64 {
+    if nid < 0 || depth > 12 { return 0 }
+    let base = nid * 16
+    if styles[base + 0] == 3 { return 0 }
+    if styles[base + 6] > 0 { return styles[base + 6] + styles[base + 8] * 2 }
+
+    if dom_kind[nid] == 1 {
+        let w = lay_text_w(body_w, head_w, dom_str, dom_tag_s[nid], dom_tag_l[nid], styles[base + 5], styles[base + 4])
+        return w
+    }
+    let ts = dom_tag_s[nid]
+    let tl = dom_tag_l[nid]
+    if tl == 3 && dom_str[ts] == 105 && dom_str[ts + 1] == 109 && dom_str[ts + 2] == 103 {
+        let iid = dom_extra[nid]
+        if iid >= 0 && iid < vec_len(img_ws) && img_ws[iid] > 0 {
+            let mut iw = img_ws[iid]
+            if iw > 420 { iw = 420 }
+            return iw
+        }
+        return 0
+    }
+    if tl == 3 && dom_str[ts] == 115 && dom_str[ts + 1] == 118 && dom_str[ts + 2] == 103 {
+        let sid = dom_extra[nid]
+        if sid >= 0 && sid < vec_len(svg_ws) && svg_ws[sid] > 0 { return svg_ws[sid] }
+        return 24
+    }
+    if tl == 5 && dom_str[ts] == 105 && dom_str[ts + 1] == 110 && dom_str[ts + 2] == 112 {
+        if dom_extra[nid] == 1 { return 320 }
+        if dom_extra[nid] == 2 { return 90 }
+        return 0
+    }
+
+    let mut total = 0
+    let mut c = dom_first[nid]
+    while c >= 0 {
+        let cw = lay_intrinsic_w(c, depth + 1, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, svg_ws)
+        if cw > 0 { total += cw + 4 }
+        if total > 700 { return 700 }
+        c = dom_next[c]
+    }
+    return total + styles[base + 8] * 2
+}
+
+// Compute height of a wrapped text run inside avail_w
+fn lay_measure_text_h(dom_str: &VecI64, ts: i64, tl: i64, avail_w: i64, fsize: i64, bold: i64, body_w: &VecI64, head_w: &VecI64, cx_in: i64, out_endx: &mut VecI64) -> i64 {
+    let mut lh = 22
+    let mut sp = 5
+    if fsize == 1 { lh = 32  sp = 8 }
+    let mut cx = cx_in
+    let mut dy = 0
+    let mut i = 0
+    while i < tl {
+        while i < tl && dom_str[ts + i] == 32 { i += 1 }
+        if i >= tl { break }
+        let ws = i
+        while i < tl && dom_str[ts + i] != 32 { i += 1 }
+        let wl = i - ws
+        let ww = lay_text_w(body_w, head_w, dom_str, ts + ws, wl, fsize, bold)
+        if cx > 0 && cx + ww > avail_w {
+            cx = 0
+            dy += lh
+        }
+        cx += ww + sp
+    }
+    out_endx[0] = cx
+    return dy + lh
+}
+
+// Pass 1: Recursive Layout Engine — computes box_x, box_y, box_w, box_h for every DOM node
+fn layout_node(
+    nid: i64, x: i64, y: i64, avail_w: i64, depth: i64,
+    dom_str: &VecI64, dom_kind: &VecI64, dom_tag_s: &VecI64, dom_tag_l: &VecI64,
+    dom_first: &VecI64, dom_next: &VecI64, dom_extra: &VecI64,
+    styles: &VecI64, body_w: &VecI64, head_w: &VecI64,
+    img_ws: &VecI64, img_hs: &VecI64, svg_ws: &VecI64, svg_hs: &VecI64,
+    box_x: &mut VecI64, box_y: &mut VecI64, box_w: &mut VecI64, box_h: &mut VecI64
+) -> i64 {
+    if nid < 0 || depth > 48 { return y }
+    let base = nid * 16
+    let disp = styles[base + 0]
+    if disp == 3 {
+        box_x[nid] = x  box_y[nid] = y  box_w[nid] = 0  box_h[nid] = 0
+        return y
+    }
+
+    let mt = styles[base + 10]
+    let mb = styles[base + 11]
+    let px = styles[base + 8]
+    let py = styles[base + 9]
+    let mut bw = avail_w
+    let w_spec = styles[base + 6]
+    if w_spec > 0 {
+        bw = w_spec
+        if bw > avail_w { bw = avail_w }
+    } else if w_spec < -1000 {
+        let pct = -(w_spec + 1000)
+        bw = (avail_w * pct) / 100
+    }
+    if styles[base + 7] > 0 && bw > styles[base + 7] { bw = styles[base + 7] }
+    if bw < 24 { bw = avail_w }
+
+    let mut bx = x
+    if bw < avail_w && styles[base + 3] == 1 {
+        bx = x + (avail_w - bw) / 2
+    }
+    let by = y + mt
+
+    // Leaf: Text node
+    if dom_kind[nid] == 1 {
+        let mut endx = vec_filled(1, 0)
+        let th = lay_measure_text_h(dom_str, dom_tag_s[nid], dom_tag_l[nid], bw, styles[base + 5], styles[base + 4], body_w, head_w, 0, &mut endx)
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = bw  box_h[nid] = th
+        return by + th + mb
+    }
+
+    let ts = dom_tag_s[nid]
+    let tl = dom_tag_l[nid]
+
+    // Leaf: <br>
+    if tl == 2 && dom_str[ts] == 98 && dom_str[ts + 1] == 114 {
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = 0  box_h[nid] = 16
+        return by + 16
+    }
+    // Leaf: <hr>
+    if tl == 2 && dom_str[ts] == 104 && dom_str[ts + 1] == 114 {
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = bw  box_h[nid] = 2
+        return by + 10 + mb
+    }
+    // Leaf: <img>
+    if tl == 3 && dom_str[ts] == 105 && dom_str[ts + 1] == 109 && dom_str[ts + 2] == 103 {
+        let iid = dom_extra[nid]
+        if iid >= 0 && iid < vec_len(img_ws) && img_ws[iid] > 0 && img_hs[iid] > 0 {
+            let mut dw = img_ws[iid]
+            let mut dh = img_hs[iid]
+            if dw > bw { dh = (dh * bw) / dw  dw = bw }
+            if dw > 560 { dh = (dh * 560) / dw  dw = 560 }
+            if dh > 320 { dw = (dw * 320) / dh  dh = 320 }
+            let mut ix = bx
+            if styles[base + 3] == 1 && dw < bw { ix = bx + (bw - dw) / 2 }
+            box_x[nid] = ix  box_y[nid] = by  box_w[nid] = dw  box_h[nid] = dh
+            return by + dh + 8 + mb
+        }
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = 0  box_h[nid] = 0
+        return y
+    }
+    // Leaf: <svg>
+    if tl == 3 && dom_str[ts] == 115 && dom_str[ts + 1] == 118 && dom_str[ts + 2] == 103 {
+        let sid = dom_extra[nid]
+        if sid >= 0 && sid < vec_len(svg_ws) && svg_ws[sid] > 0 && svg_hs[sid] > 0 {
+            let dw = svg_ws[sid]
+            let dh = svg_hs[sid]
+            let mut ix = bx
+            if styles[base + 3] == 1 && dw < bw { ix = bx + (bw - dw) / 2 }
+            box_x[nid] = ix  box_y[nid] = by  box_w[nid] = dw  box_h[nid] = dh
+            return by + dh + 4 + mb
+        }
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = 0  box_h[nid] = 0
+        return y
+    }
+    // Leaf: <input>
+    if tl == 5 && dom_str[ts] == 105 && dom_str[ts + 1] == 110 && dom_str[ts + 2] == 112 {
+        if dom_extra[nid] == 1 {
+            let mut iw = 380
+            if iw > bw - 104 { iw = bw - 104 }
+            if iw < 160 { iw = 160 }
+            let mut ix = bx
+            if styles[base + 3] == 1 && iw + 100 < bw { ix = bx + (bw - (iw + 100)) / 2 }
+            box_x[nid] = ix  box_y[nid] = by  box_w[nid] = iw  box_h[nid] = 36
+            return by + 44 + mb
+        }
+        if dom_extra[nid] == 2 {
+            box_x[nid] = bx  box_y[nid] = by  box_w[nid] = 96  box_h[nid] = 30
+            return by + 36 + mb
+        }
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = 0  box_h[nid] = 0
+        return y
+    }
+
+    let inner_x = bx + px
+    let mut inner_w = bw - px * 2
+    if inner_w < 24 { inner_w = 24 }
+    let inner_y = by + py
+
+    // TABLE ROW (display == 5): Horizontal multi-column layout of <td>/<th> cells!
+    if disp == 5 {
+        let mut cells = vec_new()
+        let mut cell_w = vec_new()
+        let mut sum_w = 0
+        let mut c = dom_first[nid]
+        while c >= 0 {
+            if dom_kind[c] == 0 && styles[c * 16 + 0] != 3 {
+                let cw = lay_intrinsic_w(c, 0, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, svg_ws)
+                let mut w_use = cw + 10
+                if w_use < 24 { w_use = 24 }
+                vec_push(&mut cells, c)
+                vec_push(&mut cell_w, w_use)
+                sum_w += w_use
+            }
+            c = dom_next[c]
+        }
+        let nc = vec_len(&cells)
+        let mut max_y = inner_y
+        if nc > 0 {
+            let mut cx = inner_x
+            for k in 0..nc {
+                let cid = cells[k]
+                let mut cw = cell_w[k]
+                if sum_w > inner_w && sum_w > 0 {
+                    cw = (cw * inner_w) / sum_w
+                    if cw < 24 { cw = 24 }
+                } else if k == nc - 1 && cx + cw < inner_x + inner_w {
+                    // Last cell expands to fill remaining row width (great for HN/Wikipedia!)
+                    cw = (inner_x + inner_w) - cx
+                }
+                let cy_end = layout_node(cid, cx, inner_y, cw, depth + 1, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, img_hs, svg_ws, svg_hs, box_x, box_y, box_w, box_h)
+                if cy_end > max_y { max_y = cy_end }
+                cx += cw
+            }
+            // Equalize all cells in the row to uniform row height
+            let row_h = max_y - inner_y
+            for k in 0..nc {
+                let cid = cells[k]
+                if box_h[cid] < row_h { box_h[cid] = row_h }
+            }
+        }
+        let total_h = (max_y - by) + py
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = bw  box_h[nid] = total_h
+        return by + total_h + mb
+    }
+
+    // FLEXBOX ROW (display == 2 && flex_dir == 0): Horizontal side-by-side layout with wrap!
+    if disp == 2 && styles[base + 15] == 0 {
+        let mut cx = inner_x
+        let mut row_y = inner_y
+        let mut row_max_y = inner_y
+        let mut c = dom_first[nid]
+        while c >= 0 {
+            if styles[c * 16 + 0] != 3 {
+                let mut cw = lay_intrinsic_w(c, 0, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, svg_ws) + 12
+                if cw > inner_w { cw = inner_w }
+                if cw < 20 { cw = 20 }
+                if cx > inner_x && cx + cw > inner_x + inner_w {
+                    cx = inner_x
+                    row_y = row_max_y + 4
+                    row_max_y = row_y
+                }
+                let cy_end = layout_node(c, cx, row_y, cw, depth + 1, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, img_hs, svg_ws, svg_hs, box_x, box_y, box_w, box_h)
+                if cy_end > row_max_y { row_max_y = cy_end }
+                cx += cw + 8
+            }
+            c = dom_next[c]
+        }
+        let total_h = (row_max_y - by) + py
+        box_x[nid] = bx  box_y[nid] = by  box_w[nid] = bw  box_h[nid] = total_h
+        return by + total_h + mb
+    }
+
+    // BLOCK / TABLE / INLINE CONTAINER: Flow block children vertically, inline children horizontally!
+    let mut cur_y = inner_y
+    let mut cur_x = inner_x
+    let mut line_h = 0
+    let mut endx = vec_filled(1, 0)
+    let mut c = dom_first[nid]
+    while c >= 0 {
+        let cbase = c * 16
+        let cdisp = styles[cbase + 0]
+        if cdisp == 3 { c = dom_next[c]  continue }
+
+        let mut is_inline_child = 0
+        if dom_kind[c] == 1 { is_inline_child = 1 }
+        else if cdisp == 0 || cdisp == 7 {
+            // Check if it's <br> or <img> or <svg> or inline element (<a>, <span>, <b>, <code>, <button>)
+            let cts = dom_tag_s[c]
+            let ctl = dom_tag_l[c]
+            if ctl == 2 && dom_str[cts] == 98 && dom_str[cts + 1] == 114 { is_inline_child = 0 }
+            else if ctl == 3 && dom_str[cts] == 105 && dom_str[cts + 1] == 109 && dom_str[cts + 2] == 103 { is_inline_child = 0 }
+            else if ctl == 5 && dom_str[cts] == 105 && dom_str[cts + 1] == 110 && dom_str[cts + 2] == 112 { is_inline_child = 0 }
+            else { is_inline_child = 1 }
+        }
+
+        if is_inline_child == 1 {
+            // Measure inline item width; wrap to next line if needed
+            let iw = lay_intrinsic_w(c, 0, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, svg_ws)
+            if iw <= 0 {
+                box_x[c] = cur_x  box_y[c] = cur_y  box_w[c] = 0  box_h[c] = 0
+                c = dom_next[c]
+                continue
+            }
+            let mut lh = 22
+            if styles[cbase + 5] == 1 { lh = 32 }
+            if dom_kind[c] == 1 && cur_x + iw > inner_x + inner_w {
+                // Multi-line wrapped text node!
+                let rel_x = cur_x - inner_x
+                let th = lay_measure_text_h(dom_str, dom_tag_s[c], dom_tag_l[c], inner_w, styles[cbase + 5], styles[cbase + 4], body_w, head_w, rel_x, &mut endx)
+                box_x[c] = cur_x  box_y[c] = cur_y  box_w[c] = inner_w  box_h[c] = th
+                if th > lh {
+                    cur_y += th - lh
+                    cur_x = inner_x + endx[0]
+                    line_h = lh
+                } else {
+                    cur_x = inner_x + endx[0]
+                    if lh > line_h { line_h = lh }
+                }
+            } else {
+                if cur_x > inner_x && cur_x + iw > inner_x + inner_w {
+                    cur_y += line_h
+                    cur_x = inner_x
+                    line_h = 0
+                }
+                let mut cell_w = iw
+                if cell_w > inner_w { cell_w = inner_w }
+                let cy_end = layout_node(c, cur_x, cur_y, cell_w, depth + 1, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, img_hs, svg_ws, svg_hs, box_x, box_y, box_w, box_h)
+                let ch = cy_end - cur_y
+                if ch > line_h { line_h = ch }
+                cur_x += cell_w + 4
+            }
+        } else {
+            // Flush current inline line before block child
+            if cur_x > inner_x && line_h > 0 {
+                cur_y += line_h
+                cur_x = inner_x
+                line_h = 0
+            }
+            cur_y = layout_node(c, inner_x, cur_y, inner_w, depth + 1, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_first, dom_next, dom_extra, styles, body_w, head_w, img_ws, img_hs, svg_ws, svg_hs, box_x, box_y, box_w, box_h)
+        }
+        c = dom_next[c]
+    }
+    if cur_x > inner_x && line_h > 0 { cur_y += line_h }
+
+    let total_h = (cur_y - by) + py
+    box_x[nid] = bx  box_y[nid] = by  box_w[nid] = bw  box_h[nid] = total_h
+    return by + total_h + mb
+}
+
+// Pass 2: Z-Order Viewport-Culled Paint Engine
+fn paint_node(
+    nid: i64, scroll_px: i64, vp_y0: i64, vp_y1: i64, depth: i64,
+    active_href_nid: i64,
+    dom_str: &VecI64, dom_kind: &VecI64, dom_tag_s: &VecI64, dom_tag_l: &VecI64,
+    dom_parent: &VecI64, dom_first: &VecI64, dom_next: &VecI64, dom_href_s: &VecI64, dom_href_l: &VecI64,
+    dom_oc_l: &VecI64, dom_extra: &VecI64,
+    styles: &VecI64, box_x: &VecI64, box_y: &VecI64, box_w: &VecI64, box_h: &VecI64,
+    fb: &mut VecI64, fb_w: i64, fb_h: i64,
+    body_a: &VecI64, body_w: &VecI64, head_a: &VecI64, head_w: &VecI64,
+    img_pix: &VecI64, img_pstarts: &VecI64, img_ws: &VecI64, img_hs: &VecI64,
+    svg_pix: &VecI64, svg_pstarts: &VecI64, svg_ws: &VecI64, svg_hs: &VecI64,
+    input_buf: &VecI64, input_focus: i64, input_box: &mut VecI64,
+    hit_x0: &mut VecI64, hit_y0: &mut VecI64, hit_x1: &mut VecI64, hit_y1: &mut VecI64, hit_nid: &mut VecI64
+) -> void {
+    if nid < 0 || depth > 48 { return }
+    let base = nid * 16
+    if styles[base + 0] == 3 { return }
+
+    let bx = box_x[nid]
+    let by = box_y[nid] - scroll_px
+    let bw = box_w[nid]
+    let bh = box_h[nid]
+
+    // Viewport culling!
+    if by + bh < vp_y0 - 40 || by > vp_y1 + 40 { return }
+
+    // 1. Paint Element Box Background & Border
+    if dom_kind[nid] == 0 && bw > 0 && bh > 0 {
+        let bg = styles[base + 2]
+        if bg >= 0 && nid > 0 {
+            let mut ry0 = by
+            let mut ry1 = by + bh
+            if ry0 < vp_y0 { ry0 = vp_y0 }
+            if ry1 > vp_y1 { ry1 = vp_y1 }
+            if ry1 > ry0 {
+                if styles[base + 14] > 0 && by >= vp_y0 && by + bh <= vp_y1 {
+                    fb_rrect(fb, fb_w, fb_h, bx, by, bw, bh, bg)
+                } else {
+                    fb_rect(fb, fb_w, fb_h, bx, ry0, bw, ry1 - ry0, bg)
+                }
+            }
+        }
+        let bcol = styles[base + 12]
+        if bcol >= 0 && styles[base + 13] > 0 {
+            if by >= vp_y0 && by < vp_y1 { fb_rect(fb, fb_w, fb_h, bx, by, bw, 1, bcol) }
+            if by + bh - 1 >= vp_y0 && by + bh - 1 < vp_y1 { fb_rect(fb, fb_w, fb_h, bx, by + bh - 1, bw, 1, bcol) }
+            let mut ry0 = by
+            let mut ry1 = by + bh
+            if ry0 < vp_y0 { ry0 = vp_y0 }
+            if ry1 > vp_y1 { ry1 = vp_y1 }
+            if ry1 > ry0 {
+                fb_rect(fb, fb_w, fb_h, bx, ry0, 1, ry1 - ry0, bcol)
+                fb_rect(fb, fb_w, fb_h, bx + bw - 1, ry0, 1, ry1 - ry0, bcol)
+            }
+        }
+        // Record clickable hitbox if element has onclick="..."
+        if dom_oc_l[nid] > 0 && by + bh > vp_y0 && by < vp_y1 {
+            vec_push(hit_x0, bx)
+            vec_push(hit_y0, by)
+            vec_push(hit_x1, bx + bw)
+            vec_push(hit_y1, by + bh)
+            vec_push(hit_nid, -(nid + 1)) // negative = JS onclick node!
+        }
+    }
+
+    // 2. Paint Text Node (with exact wrapping & link underline/hitbox)
+    if dom_kind[nid] == 1 {
+        let ts = dom_tag_s[nid]
+        let tl = dom_tag_l[nid]
+        let col = styles[base + 1]
+        let bold = styles[base + 4]
+        let fsize = styles[base + 5]
+        let mut lh = 22
+        let mut sp = 5
+        if fsize == 1 { lh = 32  sp = 8 }
+
+        // Parent's inner left edge for line wrapping
+        let mut wrap_x0 = bx
+        let pid = dom_parent[nid]
+        if pid >= 0 { wrap_x0 = box_x[pid] + styles[pid * 16 + 8] }
+        let wrap_x1 = wrap_x0 + bw
+
+        let mut cx = bx
+        let mut cy = by
+        let mut i = 0
+        while i < tl {
+            while i < tl && dom_str[ts + i] == 32 { i += 1 }
+            if i >= tl { break }
+            let ws = i
+            while i < tl && dom_str[ts + i] != 32 { i += 1 }
+            let wl = i - ws
+            let ww = lay_text_w(body_w, head_w, dom_str, ts + ws, wl, fsize, bold)
+            if cx > wrap_x0 && cx + ww > wrap_x1 {
+                cx = wrap_x0
+                cy += lh
+            }
+            if cy + lh > vp_y0 && cy < vp_y1 {
+                let mut dw = 0
+                if fsize == 1 {
+                    dw = draw_range_aa(fb, fb_w, fb_h, head_a, head_w, 18, 26, cx, cy, dom_str, ts + ws, wl, 1, col, vp_y0, vp_y1)
+                } else {
+                    dw = draw_range_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, cx, cy, dom_str, ts + ws, wl, bold, col, vp_y0, vp_y1)
+                }
+                if active_href_nid >= 0 {
+                    if cy + 16 >= vp_y0 && cy + 16 < vp_y1 {
+                        fb_rect(fb, fb_w, fb_h, cx, cy + 16, dw, 1, col)
+                    }
+                    vec_push(hit_x0, cx)
+                    vec_push(hit_y0, cy)
+                    vec_push(hit_x1, cx + dw)
+                    vec_push(hit_y1, cy + 18)
+                    vec_push(hit_nid, active_href_nid)
+                }
+            }
+            cx += ww + sp
+        }
+        return
+    }
+
+    let ts = dom_tag_s[nid]
+    let tl = dom_tag_l[nid]
+
+    // <hr>
+    if tl == 2 && dom_str[ts] == 104 && dom_str[ts + 1] == 114 {
+        if by >= vp_y0 && by < vp_y1 { fb_rect(fb, fb_w, fb_h, bx, by, bw, 1, rgb(203, 213, 225)) }
+        return
+    }
+    // <img>
+    if tl == 3 && dom_str[ts] == 105 && dom_str[ts + 1] == 109 && dom_str[ts + 2] == 103 {
+        let iid = dom_extra[nid]
+        if iid >= 0 && iid < vec_len(img_ws) && img_ws[iid] > 0 && bw > 0 && bh > 0 {
+            fb_blit_argb(fb, fb_w, fb_h, bx, by, bw, bh, img_pix, img_pstarts[iid], img_ws[iid], img_hs[iid], vp_y0, vp_y1)
+            if active_href_nid >= 0 && by + bh > vp_y0 && by < vp_y1 {
+                vec_push(hit_x0, bx)  vec_push(hit_y0, by)
+                vec_push(hit_x1, bx + bw)  vec_push(hit_y1, by + bh)
+                vec_push(hit_nid, active_href_nid)
+            }
+        }
+        return
+    }
+    // <svg>
+    if tl == 3 && dom_str[ts] == 115 && dom_str[ts + 1] == 118 && dom_str[ts + 2] == 103 {
+        let sid = dom_extra[nid]
+        if sid >= 0 && sid < vec_len(svg_ws) && svg_ws[sid] > 0 && bw > 0 && bh > 0 {
+            fb_blit_argb(fb, fb_w, fb_h, bx, by, bw, bh, svg_pix, svg_pstarts[sid], svg_ws[sid], svg_hs[sid], vp_y0, vp_y1)
+        }
+        return
+    }
+    // <input>
+    if tl == 5 && dom_str[ts] == 105 && dom_str[ts + 1] == 110 && dom_str[ts + 2] == 112 {
+        if dom_extra[nid] == 1 && by >= vp_y0 && by + 36 <= vp_y1 {
+            let mut bcol = rgb(203, 213, 225)
+            if input_focus == 1 { bcol = rgb(37, 99, 235) }
+            fb_rrect(fb, fb_w, fb_h, bx, by, bw, 36, bcol)
+            fb_rrect(fb, fb_w, fb_h, bx + 1, by + 1, bw - 2, 34, rgb(255, 255, 255))
+            if vec_len(input_buf) > 0 {
+                let iw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 10, by + 8, input_buf, 0, rgb(15, 23, 42))
+                if input_focus == 1 { fb_rect(fb, fb_w, fb_h, bx + 10 + iw + 1, by + 8, 2, 18, rgb(37, 99, 235)) }
+            } else {
+                let ph = bytes("Search...")
+                let _pw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + 10, by + 8, &ph, 0, rgb(100, 116, 139))
+                if input_focus == 1 { fb_rect(fb, fb_w, fb_h, bx + 10, by + 8, 2, 18, rgb(37, 99, 235)) }
+            }
+            fb_rrect(fb, fb_w, fb_h, bx + bw + 8, by, 88, 36, rgb(37, 99, 235))
+            let sb = bytes("Search")
+            let _sw = draw_str_aa(fb, fb_w, fb_h, body_a, body_w, 12, 18, bx + bw + 28, by + 8, &sb, 1, rgb(255, 255, 255))
+            input_box[0] = bx  input_box[1] = by
+            input_box[2] = bx + bw + 96  input_box[3] = by + 36
+        }
+        return
+    }
+
+    // <li> bullet dot
+    if tl == 2 && dom_str[ts] == 108 && dom_str[ts + 1] == 105 {
+        if by + 8 >= vp_y0 && by + 12 < vp_y1 {
+            fb_rect(fb, fb_w, fb_h, bx - 10, by + 8, 4, 4, rgb(100, 116, 139))
+        }
+    }
+
+    // Propagate <a href="..."> to descendant text/images
+    let mut next_href = active_href_nid
+    if tl == 1 && dom_str[ts] == 97 && dom_href_l[nid] > 0 { next_href = nid }
+
+    // 3. Recursively paint children
+    let mut c = dom_first[nid]
+    while c >= 0 {
+        paint_node(c, scroll_px, vp_y0, vp_y1, depth + 1, next_href, dom_str, dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_next, dom_href_s, dom_href_l, dom_oc_l, dom_extra, styles, box_x, box_y, box_w, box_h, fb, fb_w, fb_h, body_a, body_w, head_a, head_w, img_pix, img_pstarts, img_ws, img_hs, svg_pix, svg_pstarts, svg_ws, svg_hs, input_buf, input_focus, input_box, hit_x0, hit_y0, hit_x1, hit_y1, hit_nid)
+        c = dom_next[c]
+    }
+}

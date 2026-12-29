@@ -1,0 +1,1150 @@
+// ============================================================================
+// browser/dom.pnk — Phase 1: 100% Native HTML5 DOM Tree & Full CSS Cascade Engine
+// Zero external dependencies. Flat SoA arenas for zero-GC speed.
+// ============================================================================
+
+// DOM Node Kinds:
+// 0 = Element, 1 = Text
+
+// Computed Style property indices (16 i64s per DOM node -> base = nid * 16):
+//  0: display        (0=inline, 1=block, 2=flex, 3=none, 4=table, 5=tr, 6=td, 7=inline-block)
+//  1: color          (0xRRGGBB, -1=inherit)
+//  2: bg_color       (0xRRGGBB, -1=transparent)
+//  3: text_align     (0=left, 1=center, 2=right, -1=inherit)
+//  4: font_weight    (0=normal, 1=bold, -1=inherit)
+//  5: font_size      (0=normal 18px, 1=H1 26px, 2=H2 22px, 3=small 15px, -1=inherit)
+//  6: width_px       (px, -1=auto, <-1000 => percent = -(v+1000))
+//  7: max_width_px   (px, -1=none)
+//  8: padding_x      (px)
+//  9: padding_y      (px)
+// 10: margin_top     (px)
+// 11: margin_bottom  (px)
+// 12: border_color   (0xRRGGBB, -1=none)
+// 13: border_width   (px)
+// 14: border_radius  (px)
+// 15: flex_dir       (0=row, 1=column)
+
+fn dom_lower(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+
+fn dom_is_ws(c: i64) -> i64 {
+    if c == 32 || c == 9 || c == 10 || c == 13 { return 1 }
+    return 0
+}
+
+fn dom_str_eq_lit(pool: &VecI64, s: i64, l: i64, lit: &VecI64) -> i64 {
+    let n = vec_len(lit)
+    if l != n { return 0 }
+    for i in 0..n {
+        if dom_lower(pool[s + i]) != dom_lower(lit[i]) { return 0 }
+    }
+    return 1
+}
+
+fn dom_str_eq(p1: &VecI64, s1: i64, l1: i64, p2: &VecI64, s2: i64, l2: i64) -> i64 {
+    if l1 != l2 { return 0 }
+    for i in 0..l1 {
+        if dom_lower(p1[s1 + i]) != dom_lower(p2[s2 + i]) { return 0 }
+    }
+    return 1
+}
+
+// Check if space-separated class list in pool[cs..cs+cl] contains class token p2[ts..ts+tl]
+fn dom_has_class(pool: &VecI64, cs: i64, cl: i64, p2: &VecI64, ts: i64, tl: i64) -> i64 {
+    if cl <= 0 || tl <= 0 { return 0 }
+    let mut i = 0
+    while i < cl {
+        while i < cl && dom_is_ws(pool[cs + i]) == 1 { i += 1 }
+        let start = i
+        while i < cl && dom_is_ws(pool[cs + i]) == 0 { i += 1 }
+        let tok_len = i - start
+        if tok_len == tl {
+            let mut ok = 1
+            for k in 0..tl {
+                if dom_lower(pool[cs + start + k]) != dom_lower(p2[ts + k]) { ok = 0  break }
+            }
+            if ok == 1 { return 1 }
+        }
+    }
+    return 0
+}
+
+// Parse CSS length (px, %, em, rem) -> px, or -(pct + 1000) for %, or -1 if invalid
+fn css_parse_len(buf: &VecI64, start: i64, end: i64) -> i64 {
+    let mut i = start
+    while i < end && dom_is_ws(buf[i]) == 1 { i += 1 }
+    if i >= end { return -1 }
+    if buf[i] == 97 || buf[i] == 65 { return -1 } // auto
+    let mut neg = 0
+    if buf[i] == 45 { neg = 1  i += 1 }
+    let mut v = 0
+    let mut digits = 0
+    while i < end && buf[i] >= 48 && buf[i] <= 57 {
+        v = v * 10 + (buf[i] - 48)
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return -1 }
+    // Skip fractional part if any
+    if i < end && buf[i] == 46 {
+        i += 1
+        while i < end && buf[i] >= 48 && buf[i] <= 57 { i += 1 }
+    }
+    if i < end && buf[i] == 37 {
+        // Percentage: encode as -(pct + 1000)
+        if v > 100 { v = 100 }
+        return -(v + 1000)
+    }
+    if i + 1 < end && dom_lower(buf[i]) == 101 && dom_lower(buf[i + 1]) == 109 {
+        v = v * 16
+    } else if i + 2 < end && dom_lower(buf[i]) == 114 && dom_lower(buf[i + 1]) == 101 && dom_lower(buf[i + 2]) == 109 {
+        v = v * 16
+    }
+    if neg == 1 { return 0 }
+    return v
+}
+
+// Parse full CSS declaration block into a 16-slot style array (only overwrites present properties!)
+fn css_apply_decls(buf: &VecI64, start: i64, end: i64, st: &mut VecI64, base: i64) -> void {
+    let mut p = start
+    while p < end {
+        while p < end && (dom_is_ws(buf[p]) == 1 || buf[p] == 59) { p += 1 }
+        if p >= end { break }
+        let ps = p
+        while p < end && buf[p] != 58 && buf[p] != 59 { p += 1 }
+        if p >= end || buf[p] != 58 { p += 1  continue }
+        let pe = p
+        p += 1
+        let vs = p
+        while p < end && buf[p] != 59 { p += 1 }
+        let ve = p
+        if p < end { p += 1 }
+
+        let mut a = ps
+        let mut b = pe
+        while b > a && dom_is_ws(buf[b - 1]) == 1 { b -= 1 }
+        let plen = b - a
+        if plen < 3 { continue }
+
+        let mut va = vs
+        while va < ve && dom_is_ws(buf[va]) == 1 { va += 1 }
+        let mut vb = ve
+        while vb > va && dom_is_ws(buf[vb - 1]) == 1 { vb -= 1 }
+        if va >= vb { continue }
+
+        let p0 = dom_lower(buf[a])
+        let p1 = dom_lower(buf[a + 1])
+        let p2 = dom_lower(buf[a + 2])
+        let mut p3 = 0
+        if plen > 3 { p3 = dom_lower(buf[a + 3]) }
+
+        if plen == 5 && p0 == 99 && p1 == 111 && p2 == 108 && p3 == 111 {
+            // color
+            let col = css_parse_color(buf, va, vb)
+            if col >= 0 { st[base + 1] = col }
+        } else if p0 == 98 && p1 == 97 && p2 == 99 && p3 == 107 {
+            // background / background-color
+            let col = css_parse_color(buf, va, vb)
+            if col >= 0 { st[base + 2] = col }
+        } else if plen == 7 && p0 == 100 && p1 == 105 && p2 == 115 && p3 == 112 {
+            // display
+            let v0 = dom_lower(buf[va])
+            let mut v1 = 0
+            if va + 1 < vb { v1 = dom_lower(buf[va + 1]) }
+            if v0 == 110 && v1 == 111 { st[base + 0] = 3 }       // none
+            else if v0 == 102 && v1 == 108 { st[base + 0] = 2 }  // flex
+            else if v0 == 103 && v1 == 114 { st[base + 0] = 2 }  // grid -> flex approximation
+            else if v0 == 98 && v1 == 108 { st[base + 0] = 1 }   // block
+            else if v0 == 116 && v1 == 97 { st[base + 0] = 4 }   // table
+            else if v0 == 105 && v1 == 110 {
+                if vb - va >= 12 { st[base + 0] = 7 }            // inline-block / inline-flex
+                else { st[base + 0] = 0 }                        // inline
+            }
+        } else if plen == 14 && p0 == 102 && p1 == 108 && p2 == 101 && p3 == 120 {
+            // flex-direction
+            if dom_lower(buf[va]) == 99 { st[base + 15] = 1 } else { st[base + 15] = 0 }
+        } else if plen == 10 && p0 == 116 && p1 == 101 && p2 == 120 && p3 == 116 {
+            // text-align
+            let v0 = dom_lower(buf[va])
+            if v0 == 99 { st[base + 3] = 1 }
+            else if v0 == 114 { st[base + 3] = 2 }
+            else if v0 == 108 { st[base + 3] = 0 }
+        } else if plen == 11 && p0 == 102 && p1 == 111 && p2 == 110 && p3 == 116 {
+            // font-weight
+            let v0 = dom_lower(buf[va])
+            if v0 == 98 || v0 == 54 || v0 == 55 || v0 == 56 { st[base + 4] = 1 }
+            else if v0 == 110 || v0 == 52 { st[base + 4] = 0 }
+        } else if plen == 9 && p0 == 102 && p1 == 111 && p2 == 110 && p3 == 116 {
+            // font-size
+            let lv = css_parse_len(buf, va, vb)
+            if lv >= 22 { st[base + 5] = 1 }
+            else if lv >= 18 { st[base + 5] = 2 }
+            else if lv > 0 && lv <= 12 { st[base + 5] = 3 }
+        } else if plen == 5 && p0 == 119 && p1 == 105 && p2 == 100 && p3 == 116 {
+            // width
+            let lv = css_parse_len(buf, va, vb)
+            if lv != -1 { st[base + 6] = lv }
+        } else if plen == 9 && p0 == 109 && p1 == 97 && p2 == 120 && p3 == 45 {
+            // max-width
+            let lv = css_parse_len(buf, va, vb)
+            if lv > 0 { st[base + 7] = lv }
+        } else if p0 == 112 && p1 == 97 && p2 == 100 && p3 == 100 {
+            // padding / padding-left / padding-top
+            let lv = css_parse_len(buf, va, vb)
+            if lv >= 0 && lv <= 120 {
+                if plen == 7 { st[base + 8] = lv  st[base + 9] = lv }
+                else if plen >= 11 && (dom_lower(buf[a + 8]) == 108 || dom_lower(buf[a + 8]) == 114) { st[base + 8] = lv }
+                else { st[base + 9] = lv }
+            }
+        } else if p0 == 109 && p1 == 97 && p2 == 114 && p3 == 103 {
+            // margin / margin-top / margin-bottom
+            let lv = css_parse_len(buf, va, vb)
+            if lv >= 0 && lv <= 120 {
+                if plen == 6 { st[base + 10] = lv  st[base + 11] = lv }
+                else if plen >= 10 && dom_lower(buf[a + 7]) == 116 { st[base + 10] = lv }
+                else if plen >= 10 && dom_lower(buf[a + 7]) == 98 { st[base + 11] = lv }
+            }
+        } else if p0 == 98 && p1 == 111 && p2 == 114 && p3 == 100 {
+            // border / border-color / border-radius
+            if plen == 13 && dom_lower(buf[a + 7]) == 114 {
+                let lv = css_parse_len(buf, va, vb)
+                if lv >= 0 && lv <= 32 { st[base + 14] = lv }
+            } else {
+                // scan for width and color
+                let mut k = va
+                if buf[k] >= 48 && buf[k] <= 57 {
+                    let bw = css_parse_len(buf, k, vb)
+                    if bw >= 0 && bw <= 8 { st[base + 13] = bw }
+                }
+                while k < vb {
+                    if buf[k] == 35 || (k + 3 < vb && dom_lower(buf[k]) == 114 && dom_lower(buf[k + 1]) == 103) {
+                        let col = css_parse_color(buf, k, vb)
+                        if col >= 0 {
+                            st[base + 12] = col
+                            if st[base + 13] <= 0 { st[base + 13] = 1 }
+                            break
+                        }
+                    }
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+// Parse full CSS stylesheet into rule lists:
+// rule_kind: 0=tag, 1=.class, 2=#id, 3=*
+// rule_sel_s/l: slice in rule_str
+// rule_decl_s/l: slice in rule_str (raw declarations to apply on match!)
+fn css_parse_rules(raw: &VecI64, start: i64, end: i64, rule_str: &mut VecI64, rule_kind: &mut VecI64, rule_sel_s: &mut VecI64, rule_sel_l: &mut VecI64, rule_decl_s: &mut VecI64, rule_decl_l: &mut VecI64) -> void {
+    let mut p = start
+    while p < end && vec_len(rule_kind) < 600 {
+        while p < end && dom_is_ws(raw[p]) == 1 { p += 1 }
+        if p >= end { break }
+        // Skip /* comments */
+        if p + 1 < end && raw[p] == 47 && raw[p + 1] == 42 {
+            p += 2
+            while p + 1 < end && !(raw[p] == 42 && raw[p + 1] == 47) { p += 1 }
+            p += 2
+            continue
+        }
+        // Skip @rules (@media, @keyframes, @import, @font-face)
+        if raw[p] == 64 {
+            while p < end && raw[p] != 123 && raw[p] != 59 { p += 1 }
+            if p < end && raw[p] == 59 { p += 1  continue }
+            if p < end && raw[p] == 123 {
+                p += 1
+                let mut d = 1
+                while p < end && d > 0 {
+                    if raw[p] == 123 { d += 1 } else if raw[p] == 125 { d -= 1 }
+                    p += 1
+                }
+            }
+            continue
+        }
+
+        let ss = p
+        while p < end && raw[p] != 123 && raw[p] != 125 { p += 1 }
+        if p >= end || raw[p] != 123 { p += 1  continue }
+        let se = p
+        p += 1
+        let ds = p
+        let mut depth = 1
+        while p < end && depth > 0 {
+            if raw[p] == 123 { depth += 1 } else if raw[p] == 125 { depth -= 1 }
+            p += 1
+        }
+        let de = p - 1
+        if de <= ds { continue }
+
+        // Copy declarations once into rule_str
+        let decl_st = vec_len(rule_str)
+        let mut di = ds
+        while di < de { vec_push(rule_str, raw[di])  di += 1 }
+        let decl_ln = vec_len(rule_str) - decl_st
+
+        // Split comma-separated selectors: "h1, .title, #main"
+        let mut sp = ss
+        while sp < se && vec_len(rule_kind) < 600 {
+            let mut sq = sp
+            while sq < se && raw[sq] != 44 { sq += 1 }
+            let mut a = sp
+            let mut b = sq
+            while a < b && dom_is_ws(raw[a]) == 1 { a += 1 }
+            while b > a && dom_is_ws(raw[b - 1]) == 1 { b -= 1 }
+            // Take the rightmost simple selector in descendant chains ("div .card" -> ".card")
+            let mut last_sp = a
+            let mut k = a
+            while k < b {
+                if raw[k] == 32 || raw[k] == 62 || raw[k] == 43 || raw[k] == 126 { last_sp = k + 1 }
+                k += 1
+            }
+            a = last_sp
+            while a < b && dom_is_ws(raw[a]) == 1 { a += 1 }
+            // Strip pseudo-classes like :hover, :visited, ::before
+            let mut cend = a
+            while cend < b && raw[cend] != 58 && raw[cend] != 91 { cend += 1 }
+            b = cend
+            if b > a {
+                let mut rkind = 0
+                if raw[a] == 46 { rkind = 1  a += 1 }       // .class
+                else if raw[a] == 35 { rkind = 2  a += 1 }  // #id
+                else if raw[a] == 42 { rkind = 3 }          // *
+                // Handle tag.class -> extract .class
+                let mut dot_pos = -1
+                let mut j = a
+                while j < b {
+                    if raw[j] == 46 { dot_pos = j  break }
+                    j += 1
+                }
+                if rkind == 0 && dot_pos > a {
+                    rkind = 1
+                    a = dot_pos + 1
+                }
+                if b > a {
+                    let sel_st = vec_len(rule_str)
+                    let mut si = a
+                    while si < b { vec_push(rule_str, dom_lower(raw[si]))  si += 1 }
+                    let sel_ln = vec_len(rule_str) - sel_st
+                    vec_push(rule_kind, rkind)
+                    vec_push(rule_sel_s, sel_st)
+                    vec_push(rule_sel_l, sel_ln)
+                    vec_push(rule_decl_s, decl_st)
+                    vec_push(rule_decl_l, decl_ln)
+                }
+            }
+            sp = sq + 1
+        }
+    }
+}
+
+// Helper: append child cid to parent pid in DOM tree
+fn dom_append_child(dom_parent: &mut VecI64, dom_first: &mut VecI64, dom_last: &mut VecI64, dom_next: &mut VecI64, pid: i64, cid: i64) -> void {
+    dom_parent[cid] = pid
+    dom_next[cid] = -1
+    if dom_first[pid] < 0 {
+        dom_first[pid] = cid
+        dom_last[pid] = cid
+    } else {
+        let prev = dom_last[pid]
+        dom_next[prev] = cid
+        dom_last[pid] = cid
+    }
+}
+
+// Create a new DOM node and return its ID
+fn dom_new_node(dom_kind: &mut VecI64, dom_tag_s: &mut VecI64, dom_tag_l: &mut VecI64, dom_parent: &mut VecI64, dom_first: &mut VecI64, dom_last: &mut VecI64, dom_next: &mut VecI64, dom_id_s: &mut VecI64, dom_id_l: &mut VecI64, dom_cls_s: &mut VecI64, dom_cls_l: &mut VecI64, dom_href_s: &mut VecI64, dom_href_l: &mut VecI64, dom_sty_s: &mut VecI64, dom_sty_l: &mut VecI64, dom_bg_attr: &mut VecI64, dom_oc_s: &mut VecI64, dom_oc_l: &mut VecI64, dom_extra: &mut VecI64, kind: i64, ts: i64, tl: i64) -> i64 {
+    let nid = vec_len(dom_kind)
+    vec_push(dom_kind, kind)
+    vec_push(dom_tag_s, ts)
+    vec_push(dom_tag_l, tl)
+    vec_push(dom_parent, -1)
+    vec_push(dom_first, -1)
+    vec_push(dom_last, -1)
+    vec_push(dom_next, -1)
+    vec_push(dom_id_s, 0)
+    vec_push(dom_id_l, 0)
+    vec_push(dom_cls_s, 0)
+    vec_push(dom_cls_l, 0)
+    vec_push(dom_href_s, 0)
+    vec_push(dom_href_l, 0)
+    vec_push(dom_sty_s, 0)
+    vec_push(dom_sty_l, 0)
+    vec_push(dom_bg_attr, -1)
+    vec_push(dom_oc_s, 0)
+    vec_push(dom_oc_l, 0)
+    vec_push(dom_extra, -1)
+    return nid
+}
+
+// Compute default UA style + CSS cascade + inline styles + inheritance for all DOM nodes
+fn dom_compute_styles(
+    dom_str: &VecI64, dom_kind: &VecI64, dom_tag_s: &VecI64, dom_tag_l: &VecI64,
+    dom_parent: &VecI64, dom_id_s: &VecI64, dom_id_l: &VecI64, dom_cls_s: &VecI64, dom_cls_l: &VecI64,
+    dom_sty_s: &VecI64, dom_sty_l: &VecI64, dom_bg_attr: &VecI64, dom_extra: &VecI64,
+    rule_str: &VecI64, rule_kind: &VecI64, rule_sel_s: &VecI64, rule_sel_l: &VecI64, rule_decl_s: &VecI64, rule_decl_l: &VecI64,
+    styles: &mut VecI64, dark_mode: i64
+) -> void {
+    let n = vec_len(dom_kind)
+    let nrules = vec_len(rule_kind)
+    vec_clear(styles)
+    let total = n * 16
+    for k in 0..total { vec_push(styles, -1) }
+
+    let t_head = bytes("head")
+    let t_script = bytes("script")
+    let t_style = bytes("style")
+    let t_noscript = bytes("noscript")
+    let t_div = bytes("div")
+    let t_p = bytes("p")
+    let t_h1 = bytes("h1")
+    let t_h2 = bytes("h2")
+    let t_h3 = bytes("h3")
+    let t_h4 = bytes("h4")
+    let t_ul = bytes("ul")
+    let t_ol = bytes("ol")
+    let t_li = bytes("li")
+    let t_header = bytes("header")
+    let t_footer = bytes("footer")
+    let t_nav = bytes("nav")
+    let t_main = bytes("main")
+    let t_section = bytes("section")
+    let t_article = bytes("article")
+    let t_aside = bytes("aside")
+    let t_form = bytes("form")
+    let t_center = bytes("center")
+    let t_table = bytes("table")
+    let t_tbody = bytes("tbody")
+    let t_thead = bytes("thead")
+    let t_tr = bytes("tr")
+    let t_td = bytes("td")
+    let t_th = bytes("th")
+    let t_a = bytes("a")
+    let t_b = bytes("b")
+    let t_strong = bytes("strong")
+    let t_code = bytes("code")
+    let t_pre = bytes("pre")
+    let t_button = bytes("button")
+    let t_hr = bytes("hr")
+    let t_body = bytes("body")
+
+    let mut default_fg = 1975083
+    let mut default_bg = 16777215
+    let mut default_link = 2450411
+    if dark_mode == 1 {
+        default_fg = 14871535
+        default_bg = 1120039
+        default_link = 5940223
+    }
+
+    for nid in 0..n {
+        let base = nid * 16
+        // Defaults
+        styles[base + 0] = 0   // inline
+        styles[base + 1] = -1  // color inherit
+        styles[base + 2] = -1  // bg transparent
+        styles[base + 3] = -1  // text-align inherit
+        styles[base + 4] = -1  // font-weight inherit
+        styles[base + 5] = -1  // font-size inherit
+        styles[base + 6] = -1  // width auto
+        styles[base + 7] = -1  // max-width none
+        styles[base + 8] = 0   // padding_x
+        styles[base + 9] = 0   // padding_y
+        styles[base + 10] = 0  // margin_top
+        styles[base + 11] = 0  // margin_bottom
+        styles[base + 12] = -1 // border_color
+        styles[base + 13] = 0  // border_width
+        styles[base + 14] = 0  // border_radius
+        styles[base + 15] = 0  // flex_dir row
+
+        if nid == 0 {
+            styles[base + 0] = 1
+            styles[base + 1] = default_fg
+            styles[base + 2] = default_bg
+            styles[base + 3] = 0
+            styles[base + 4] = 0
+            styles[base + 5] = 0
+            continue
+        }
+
+        if dom_kind[nid] == 0 {
+            let ts = dom_tag_s[nid]
+            let tl = dom_tag_l[nid]
+            // UA default styles
+            if dom_str_eq_lit(dom_str, ts, tl, &t_head) == 1 ||
+               dom_str_eq_lit(dom_str, ts, tl, &t_script) == 1 ||
+               dom_str_eq_lit(dom_str, ts, tl, &t_style) == 1 ||
+               dom_str_eq_lit(dom_str, ts, tl, &t_noscript) == 1 {
+                styles[base + 0] = 3
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_body) == 1 {
+                styles[base + 0] = 1
+                styles[base + 1] = default_fg
+                styles[base + 2] = default_bg
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_div) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_header) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_footer) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_nav) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_main) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_section) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_article) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_aside) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_form) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_ul) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_ol) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_tbody) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_thead) == 1 {
+                styles[base + 0] = 1
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_p) == 1 {
+                styles[base + 0] = 1
+                styles[base + 10] = 6
+                styles[base + 11] = 8
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_li) == 1 {
+                styles[base + 0] = 1
+                styles[base + 10] = 2
+                styles[base + 11] = 2
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_h1) == 1 {
+                styles[base + 0] = 1
+                styles[base + 4] = 1
+                styles[base + 5] = 1
+                styles[base + 10] = 10
+                styles[base + 11] = 8
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_h2) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_h3) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_h4) == 1 {
+                styles[base + 0] = 1
+                styles[base + 4] = 1
+                styles[base + 5] = 2
+                styles[base + 10] = 8
+                styles[base + 11] = 4
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_center) == 1 {
+                styles[base + 0] = 1
+                styles[base + 3] = 1
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_table) == 1 {
+                styles[base + 0] = 4
+                styles[base + 10] = 4
+                styles[base + 11] = 4
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_tr) == 1 {
+                styles[base + 0] = 5
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_td) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_th) == 1 {
+                styles[base + 0] = 6
+                styles[base + 8] = 6
+                styles[base + 9] = 3
+                if dom_str_eq_lit(dom_str, ts, tl, &t_th) == 1 { styles[base + 4] = 1 }
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_a) == 1 {
+                styles[base + 1] = default_link
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_b) == 1 ||
+                      dom_str_eq_lit(dom_str, ts, tl, &t_strong) == 1 {
+                styles[base + 4] = 1
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_code) == 1 {
+                styles[base + 2] = 15856889
+                styles[base + 1] = 12456534
+                styles[base + 8] = 3
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_pre) == 1 {
+                styles[base + 0] = 1
+                styles[base + 2] = 15856889
+                styles[base + 8] = 10
+                styles[base + 9] = 8
+                styles[base + 10] = 6
+                styles[base + 11] = 6
+                styles[base + 14] = 6
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_button) == 1 {
+                styles[base + 0] = 7
+                styles[base + 2] = 15396850
+                styles[base + 12] = 13554905
+                styles[base + 13] = 1
+                styles[base + 14] = 5
+                styles[base + 8] = 10
+                styles[base + 9] = 4
+            } else if dom_str_eq_lit(dom_str, ts, tl, &t_hr) == 1 {
+                styles[base + 0] = 1
+                styles[base + 10] = 8
+                styles[base + 11] = 8
+            }
+
+            // Apply HTML presentational attributes (bgcolor, align)
+            if dom_bg_attr[nid] >= 0 && dark_mode == 0 {
+                styles[base + 2] = dom_bg_attr[nid]
+            }
+
+            // Cascade matching CSS rules in specificity order: tag (0) -> .class (1) -> #id (2)
+            if styles[base + 0] != 3 && nrules > 0 {
+                // Pass 0: tag selectors
+                for r in 0..nrules {
+                    if rule_kind[r] == 0 {
+                        if dom_str_eq(dom_str, ts, tl, rule_str, rule_sel_s[r], rule_sel_l[r]) == 1 {
+                            css_apply_decls(rule_str, rule_decl_s[r], rule_decl_s[r] + rule_decl_l[r], styles, base)
+                        }
+                    }
+                }
+                // Pass 1: .class selectors
+                let cl = dom_cls_l[nid]
+                if cl > 0 {
+                    let cs = dom_cls_s[nid]
+                    for r in 0..nrules {
+                        if rule_kind[r] == 1 {
+                            if dom_has_class(dom_str, cs, cl, rule_str, rule_sel_s[r], rule_sel_l[r]) == 1 {
+                                css_apply_decls(rule_str, rule_decl_s[r], rule_decl_s[r] + rule_decl_l[r], styles, base)
+                            }
+                        }
+                    }
+                }
+                // Pass 2: #id selectors
+                let il = dom_id_l[nid]
+                if il > 0 {
+                    let is0 = dom_id_s[nid]
+                    for r in 0..nrules {
+                        if rule_kind[r] == 2 {
+                            if dom_str_eq(dom_str, is0, il, rule_str, rule_sel_s[r], rule_sel_l[r]) == 1 {
+                                css_apply_decls(rule_str, rule_decl_s[r], rule_decl_s[r] + rule_decl_l[r], styles, base)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline style="..." (highest priority!)
+            if dom_sty_l[nid] > 0 && styles[base + 0] != 3 {
+                css_apply_decls(dom_str, dom_sty_s[nid], dom_sty_s[nid] + dom_sty_l[nid], styles, base)
+            }
+
+            // In dark mode, override light page backgrounds
+            if dark_mode == 1 {
+                if styles[base + 2] >= 0 {
+                    let bgr = (styles[base + 2] >> 16) & 255
+                    let bgg = (styles[base + 2] >> 8) & 255
+                    let bgb = styles[base + 2] & 255
+                    if bgr + bgg + bgb > 450 { styles[base + 2] = 1976379 }
+                }
+            }
+        }
+
+        // Inherit color, text-align, font-weight, font-size from parent
+        let pid = dom_parent[nid]
+        if pid >= 0 {
+            let pbase = pid * 16
+            if styles[base + 1] < 0 { styles[base + 1] = styles[pbase + 1] }
+            if styles[base + 3] < 0 { styles[base + 3] = styles[pbase + 3] }
+            if styles[base + 4] < 0 { styles[base + 4] = styles[pbase + 4] }
+            if styles[base + 5] < 0 { styles[base + 5] = styles[pbase + 5] }
+        }
+        if styles[base + 1] < 0 { styles[base + 1] = default_fg }
+        if styles[base + 3] < 0 { styles[base + 3] = 0 }
+        if styles[base + 4] < 0 { styles[base + 4] = 0 }
+        if styles[base + 5] < 0 { styles[base + 5] = 0 }
+    }
+}
+
+fn dom_is_void(pool: &VecI64, s: i64, l: i64) -> i64 {
+    if l == 2 {
+        let c0 = dom_lower(pool[s])
+        let c1 = dom_lower(pool[s + 1])
+        if (c0 == 98 && c1 == 114) || (c0 == 104 && c1 == 114) { return 1 } // br, hr
+    } else if l == 3 {
+        let c0 = dom_lower(pool[s])
+        let c1 = dom_lower(pool[s + 1])
+        let c2 = dom_lower(pool[s + 2])
+        if (c0 == 105 && c1 == 109 && c2 == 103) || (c0 == 99 && c1 == 111 && c2 == 108) || (c0 == 119 && c1 == 98 && c2 == 114) { return 1 } // img, col, wbr
+    } else if l == 4 {
+        let c0 = dom_lower(pool[s])
+        let c1 = dom_lower(pool[s + 1])
+        let c2 = dom_lower(pool[s + 2])
+        let c3 = dom_lower(pool[s + 3])
+        if (c0 == 109 && c1 == 101 && c2 == 116 && c3 == 97) || (c0 == 108 && c1 == 105 && c2 == 110 && c3 == 107) || (c0 == 97 && c1 == 114 && c2 == 101 && c3 == 97) || (c0 == 98 && c1 == 97 && c2 == 115 && c3 == 101) { return 1 } // meta, link, area, base
+    } else if l == 5 {
+        let c0 = dom_lower(pool[s])
+        let c1 = dom_lower(pool[s + 1])
+        let c2 = dom_lower(pool[s + 2])
+        let c3 = dom_lower(pool[s + 3])
+        let c4 = dom_lower(pool[s + 4])
+        if (c0 == 105 && c1 == 110 && c2 == 112 && c3 == 117 && c4 == 116) || (c0 == 101 && c1 == 109 && c2 == 98 && c3 == 101 && c4 == 100) || (c0 == 112 && c1 == 97 && c2 == 114 && c3 == 97 && c4 == 109) || (c0 == 116 && c1 == 114 && c2 == 97 && c3 == 99 && c4 == 107) { return 1 }
+    } else if l == 6 {
+        let c0 = dom_lower(pool[s])
+        let c1 = dom_lower(pool[s + 1])
+        if c0 == 115 && c1 == 111 { return 1 } // source
+    }
+    return 0
+}
+
+fn dom_extract_attr(raw: &VecI64, ts: i64, te: i64, aname: &VecI64, dst: &mut VecI64, out_sl: &mut VecI64) -> i64 {
+    let alen = vec_len(aname)
+    let mut k = ts
+    while k < te && dom_is_ws(raw[k]) == 0 { k += 1 }
+    while k < te {
+        while k < te && dom_is_ws(raw[k]) == 1 { k += 1 }
+        if k >= te { break }
+        let ns = k
+        while k < te && raw[k] != 61 && dom_is_ws(raw[k]) == 0 && raw[k] != 47 { k += 1 }
+        let ne = k
+        while k < te && dom_is_ws(raw[k]) == 1 { k += 1 }
+        let mut vs = k
+        let mut ve = k
+        if k < te && raw[k] == 61 {
+            k += 1
+            while k < te && dom_is_ws(raw[k]) == 1 { k += 1 }
+            if k < te && (raw[k] == 34 || raw[k] == 39) {
+                let q = raw[k]
+                k += 1
+                vs = k
+                while k < te && raw[k] != q { k += 1 }
+                ve = k
+                if k < te { k += 1 }
+            } else {
+                vs = k
+                while k < te && dom_is_ws(raw[k]) == 0 && raw[k] != 62 { k += 1 }
+                ve = k
+            }
+        }
+        if ne - ns == alen {
+            let mut ok = 1
+            for m in 0..alen {
+                if dom_lower(raw[ns + m]) != dom_lower(aname[m]) { ok = 0  break }
+            }
+            if ok == 1 && ve > vs {
+                let st = vec_len(dst)
+                let mut p = vs
+                while p < ve { vec_push(dst, raw[p])  p += 1 }
+                out_sl[0] = st
+                out_sl[1] = ve - vs
+                return 1
+            }
+        }
+    }
+    return 0
+}
+
+// Parse HTML into real DOM tree, extract <style>, <link rel=stylesheet>, <script>, <svg>, <img>, <form>
+fn dom_parse_html(
+    raw: &VecI64,
+    dom_str: &mut VecI64, dom_kind: &mut VecI64, dom_tag_s: &mut VecI64, dom_tag_l: &mut VecI64,
+    dom_parent: &mut VecI64, dom_first: &mut VecI64, dom_last: &mut VecI64, dom_next: &mut VecI64,
+    dom_id_s: &mut VecI64, dom_id_l: &mut VecI64, dom_cls_s: &mut VecI64, dom_cls_l: &mut VecI64,
+    dom_href_s: &mut VecI64, dom_href_l: &mut VecI64, dom_sty_s: &mut VecI64, dom_sty_l: &mut VecI64,
+    dom_bg_attr: &mut VecI64, dom_oc_s: &mut VecI64, dom_oc_l: &mut VecI64, dom_extra: &mut VecI64,
+    rule_str: &mut VecI64, rule_kind: &mut VecI64, rule_sel_s: &mut VecI64, rule_sel_l: &mut VecI64, rule_decl_s: &mut VecI64, rule_decl_l: &mut VecI64,
+    img_chars: &mut VecI64, img_starts: &mut VecI64, img_lens: &mut VecI64,
+    svg_pool: &mut VecI64, svg_starts: &mut VecI64, svg_lens: &mut VecI64,
+    js_pool: &mut VecI64, js_starts: &mut VecI64, js_lens: &mut VecI64,
+    form_action: &mut VecI64, form_param: &mut VecI64, page_title: &mut VecI64
+) -> void {
+    vec_clear(dom_str)
+    vec_clear(dom_kind)
+    vec_clear(dom_tag_s)
+    vec_clear(dom_tag_l)
+    vec_clear(dom_parent)
+    vec_clear(dom_first)
+    vec_clear(dom_last)
+    vec_clear(dom_next)
+    vec_clear(dom_id_s)
+    vec_clear(dom_id_l)
+    vec_clear(dom_cls_s)
+    vec_clear(dom_cls_l)
+    vec_clear(dom_href_s)
+    vec_clear(dom_href_l)
+    vec_clear(dom_sty_s)
+    vec_clear(dom_sty_l)
+    vec_clear(dom_bg_attr)
+    vec_clear(dom_oc_s)
+    vec_clear(dom_oc_l)
+    vec_clear(dom_extra)
+    vec_clear(rule_str)
+    vec_clear(rule_kind)
+    vec_clear(rule_sel_s)
+    vec_clear(rule_sel_l)
+    vec_clear(rule_decl_s)
+    vec_clear(rule_decl_l)
+    vec_clear(img_chars)
+    vec_clear(img_starts)
+    vec_clear(img_lens)
+    vec_clear(svg_pool)
+    vec_clear(svg_starts)
+    vec_clear(svg_lens)
+    vec_clear(js_pool)
+    vec_clear(js_starts)
+    vec_clear(js_lens)
+    vec_clear(form_action)
+    vec_clear(form_param)
+    vec_clear(page_title)
+
+    // Root node 0: document
+    let rtag = bytes("document")
+    let r_st = vec_len(dom_str)
+    for k in 0..8 { vec_push(dom_str, rtag[k]) }
+    let _root = dom_new_node(dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, 0, r_st, 8)
+
+    let a_id = bytes("id")
+    let a_cls = bytes("class")
+    let a_href = bytes("href")
+    let a_src = bytes("src")
+    let a_sty = bytes("style")
+    let a_bg = bytes("bgcolor")
+    let a_oc = bytes("onclick")
+    let a_act = bytes("action")
+    let a_typ = bytes("type")
+    let a_nam = bytes("name")
+    let a_val = bytes("value")
+    let a_rel = bytes("rel")
+
+    let t_script = bytes("script")
+    let t_style = bytes("style")
+    let t_title = bytes("title")
+    let t_svg = bytes("svg")
+    let t_img = bytes("img")
+    let t_form = bytes("form")
+    let t_input = bytes("input")
+    let t_link = bytes("link")
+    let t_td = bytes("td")
+    let t_th = bytes("th")
+    let t_tr = bytes("tr")
+    let t_li = bytes("li")
+    let t_p = bytes("p")
+
+    let mut cur_parent = 0
+    let mut sl = vec_filled(2, 0)
+    let mut tmp = vec_new()
+    let n = vec_len(raw)
+    let mut i = 0
+    let mut text_st = vec_len(dom_str)
+    let mut text_ln = 0
+    let mut prev_ws = 1
+
+    while i < n && vec_len(dom_kind) < 3800 {
+        let mut ch = raw[i]
+        if ch == 60 {
+            // Flush pending text node
+            if text_ln > 0 {
+                let tn = dom_new_node(dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, 1, text_st, text_ln)
+                dom_append_child(dom_parent, dom_first, dom_last, dom_next, cur_parent, tn)
+                text_ln = 0
+            }
+
+            // HTML comment <!-- ... -->
+            if i + 3 < n && raw[i + 1] == 33 && raw[i + 2] == 45 && raw[i + 3] == 45 {
+                i += 4
+                while i + 2 < n && !(raw[i] == 45 && raw[i + 1] == 45 && raw[i + 2] == 62) { i += 1 }
+                i += 3
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            // Scan to tag end '>' respecting quotes
+            let mut j = i + 1
+            let mut in_q = 0
+            while j < n {
+                let c = raw[j]
+                if in_q == 0 {
+                    if c == 34 || c == 39 { in_q = c }
+                    else if c == 62 { break }
+                } else {
+                    if c == in_q { in_q = 0 }
+                }
+                j += 1
+            }
+            if j >= n { break }
+
+            let ts = i + 1
+            let te = j
+            if ts < te && (raw[ts] == 33 || raw[ts] == 63) {
+                // <!DOCTYPE ...> or <?xml ...?>
+                i = j + 1
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            let mut is_close = 0
+            let mut tp = ts
+            if tp < te && raw[tp] == 47 { is_close = 1  tp += 1 }
+            while tp < te && dom_is_ws(raw[tp]) == 1 { tp += 1 }
+            let name_s = tp
+            while tp < te && dom_is_ws(raw[tp]) == 0 && raw[tp] != 47 && raw[tp] != 62 { tp += 1 }
+            let name_l = tp - name_s
+
+            if name_l <= 0 {
+                i = j + 1
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            if is_close == 1 {
+                // Walk up parent chain to find matching open tag (up to 6 levels for broken HTML recovery)
+                let mut probe = cur_parent
+                let mut steps = 0
+                while probe > 0 && steps < 8 {
+                    if dom_str_eq(dom_str, dom_tag_s[probe], dom_tag_l[probe], raw, name_s, name_l) == 1 {
+                        cur_parent = dom_parent[probe]
+                        if cur_parent < 0 { cur_parent = 0 }
+                        break
+                    }
+                    probe = dom_parent[probe]
+                    steps += 1
+                }
+                i = j + 1
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            // Opening tag: copy lowercase tag name into dom_str
+            let d_ts = vec_len(dom_str)
+            let mut k = 0
+            while k < name_l { vec_push(dom_str, dom_lower(raw[name_s + k]))  k += 1 }
+
+            // Auto-close unclosed <td>/<th>/<tr>/<li>/<p> when sibling opens
+            if cur_parent > 0 {
+                let pts = dom_tag_s[cur_parent]
+                let ptl = dom_tag_l[cur_parent]
+                if (dom_str_eq_lit(dom_str, d_ts, name_l, &t_td) == 1 || dom_str_eq_lit(dom_str, d_ts, name_l, &t_th) == 1) &&
+                   (dom_str_eq_lit(dom_str, pts, ptl, &t_td) == 1 || dom_str_eq_lit(dom_str, pts, ptl, &t_th) == 1) {
+                    cur_parent = dom_parent[cur_parent]
+                } else if dom_str_eq_lit(dom_str, d_ts, name_l, &t_tr) == 1 && dom_str_eq_lit(dom_str, pts, ptl, &t_tr) == 1 {
+                    cur_parent = dom_parent[cur_parent]
+                } else if dom_str_eq_lit(dom_str, d_ts, name_l, &t_li) == 1 && dom_str_eq_lit(dom_str, pts, ptl, &t_li) == 1 {
+                    cur_parent = dom_parent[cur_parent]
+                } else if dom_str_eq_lit(dom_str, d_ts, name_l, &t_p) == 1 && dom_str_eq_lit(dom_str, pts, ptl, &t_p) == 1 {
+                    cur_parent = dom_parent[cur_parent]
+                }
+            }
+
+            // RAWTEXT: <title>...</title>
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_title) == 1 {
+                let mut m = j + 1
+                while m + 7 < n {
+                    if raw[m] == 60 && raw[m + 1] == 47 && dom_lower(raw[m + 2]) == 116 && dom_lower(raw[m + 3]) == 105 && dom_lower(raw[m + 4]) == 116 {
+                        break
+                    }
+                    if vec_len(page_title) < 60 && raw[m] >= 32 && raw[m] <= 126 { vec_push(page_title, raw[m]) }
+                    m += 1
+                }
+                while m < n && raw[m] != 62 { m += 1 }
+                i = m + 1
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            // RAWTEXT: <style>...</style> -> feed directly into CSS rule engine!
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_style) == 1 {
+                let css_s = j + 1
+                let mut m = css_s
+                while m + 7 < n {
+                    if raw[m] == 60 && raw[m + 1] == 47 && dom_lower(raw[m + 2]) == 115 && dom_lower(raw[m + 3]) == 116 && dom_lower(raw[m + 4]) == 121 && dom_lower(raw[m + 5]) == 108 && dom_lower(raw[m + 6]) == 101 {
+                        break
+                    }
+                    m += 1
+                }
+                css_parse_rules(raw, css_s, m, rule_str, rule_kind, rule_sel_s, rule_sel_l, rule_decl_s, rule_decl_l)
+                while m < n && raw[m] != 62 { m += 1 }
+                i = m + 1
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            // RAWTEXT: <script>...</script> -> capture inline JS for Phase 3 engine!
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_script) == 1 {
+                let js_s = j + 1
+                let mut m = js_s
+                while m + 8 < n {
+                    if raw[m] == 60 && raw[m + 1] == 47 && dom_lower(raw[m + 2]) == 115 && dom_lower(raw[m + 3]) == 99 && dom_lower(raw[m + 4]) == 114 && dom_lower(raw[m + 5]) == 105 && dom_lower(raw[m + 6]) == 112 && dom_lower(raw[m + 7]) == 116 {
+                        break
+                    }
+                    m += 1
+                }
+                // Only capture inline scripts (no src="...") of reasonable size (< 16KB)
+                vec_clear(&mut tmp)
+                let has_src = dom_extract_attr(raw, ts, te, &a_src, &mut tmp, &mut sl)
+                if has_src == 0 && m > js_s && m - js_s < 16384 && vec_len(js_starts) < 24 {
+                    let st = vec_len(js_pool)
+                    let mut p = js_s
+                    while p < m { vec_push(js_pool, raw[p])  p += 1 }
+                    vec_push(js_starts, st)
+                    vec_push(js_lens, m - js_s)
+                }
+                while m < n && raw[m] != 62 { m += 1 }
+                i = m + 1
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            // Inline <svg>...</svg> -> capture raw SVG markup for Phase 2 vector rasterizer!
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_svg) == 1 {
+                let svg_s = i
+                let mut m = j + 1
+                let mut sdepth = 1
+                while m + 5 < n && sdepth > 0 {
+                    if raw[m] == 60 && raw[m + 1] == 47 && dom_lower(raw[m + 2]) == 115 && dom_lower(raw[m + 3]) == 118 && dom_lower(raw[m + 4]) == 103 {
+                        sdepth -= 1
+                        if sdepth == 0 {
+                            while m < n && raw[m] != 62 { m += 1 }
+                            m += 1
+                            break
+                        }
+                    } else if raw[m] == 60 && dom_lower(raw[m + 1]) == 115 && dom_lower(raw[m + 2]) == 118 && dom_lower(raw[m + 3]) == 103 {
+                        sdepth += 1
+                    }
+                    m += 1
+                }
+                if vec_len(svg_starts) < 32 && m - svg_s < 16384 {
+                    let sid = vec_len(svg_starts)
+                    let st = vec_len(svg_pool)
+                    let mut p = svg_s
+                    while p < m { vec_push(svg_pool, raw[p])  p += 1 }
+                    vec_push(svg_starts, st)
+                    vec_push(svg_lens, m - svg_s)
+                    let nid = dom_new_node(dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, 0, d_ts, name_l)
+                    dom_extra[nid] = sid
+                    dom_append_child(dom_parent, dom_first, dom_last, dom_next, cur_parent, nid)
+                }
+                i = m
+                text_st = vec_len(dom_str)
+                continue
+            }
+
+            // Create element node
+            let nid = dom_new_node(dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, 0, d_ts, name_l)
+            dom_append_child(dom_parent, dom_first, dom_last, dom_next, cur_parent, nid)
+
+            if dom_extract_attr(raw, ts, te, &a_id, dom_str, &mut sl) == 1 {
+                dom_id_s[nid] = sl[0]  dom_id_l[nid] = sl[1]
+            }
+            if dom_extract_attr(raw, ts, te, &a_cls, dom_str, &mut sl) == 1 {
+                dom_cls_s[nid] = sl[0]  dom_cls_l[nid] = sl[1]
+            }
+            if dom_extract_attr(raw, ts, te, &a_href, dom_str, &mut sl) == 1 {
+                dom_href_s[nid] = sl[0]  dom_href_l[nid] = sl[1]
+            }
+            if dom_extract_attr(raw, ts, te, &a_sty, dom_str, &mut sl) == 1 {
+                dom_sty_s[nid] = sl[0]  dom_sty_l[nid] = sl[1]
+            }
+            if dom_extract_attr(raw, ts, te, &a_oc, dom_str, &mut sl) == 1 {
+                dom_oc_s[nid] = sl[0]  dom_oc_l[nid] = sl[1]
+            }
+            vec_clear(&mut tmp)
+            if dom_extract_attr(raw, ts, te, &a_bg, &mut tmp, &mut sl) == 1 {
+                let bgc = css_parse_color(&tmp, sl[0], sl[0] + sl[1])
+                if bgc >= 0 { dom_bg_attr[nid] = bgc }
+            }
+
+            // Handle <img>
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_img) == 1 {
+                vec_clear(&mut tmp)
+                if dom_extract_attr(raw, ts, te, &a_src, &mut tmp, &mut sl) == 1 && vec_len(img_starts) < 20 {
+                    let iid = vec_len(img_starts)
+                    let ist = vec_len(img_chars)
+                    for q in 0..sl[1] { vec_push(img_chars, tmp[sl[0] + q]) }
+                    vec_push(img_starts, ist)
+                    vec_push(img_lens, sl[1])
+                    dom_extra[nid] = iid
+                }
+            }
+
+            // Handle <form> and <input>
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_form) == 1 && vec_len(form_action) == 0 {
+                vec_clear(&mut tmp)
+                if dom_extract_attr(raw, ts, te, &a_act, &mut tmp, &mut sl) == 1 {
+                    for q in 0..sl[1] { vec_push(form_action, tmp[sl[0] + q]) }
+                }
+            }
+            if dom_str_eq_lit(dom_str, d_ts, name_l, &t_input) == 1 {
+                vec_clear(&mut tmp)
+                let mut is_text_inp = 1
+                if dom_extract_attr(raw, ts, te, &a_typ, &mut tmp, &mut sl) == 1 {
+                    let c0 = dom_lower(tmp[sl[0]])
+                    if c0 == 104 || c0 == 115 || c0 == 98 || c0 == 99 || c0 == 114 { is_text_inp = 0 } // hidden, submit, button, checkbox, radio
+                    if c0 == 115 || c0 == 98 { dom_extra[nid] = 2 } // submit/button
+                }
+                if is_text_inp == 1 {
+                    dom_extra[nid] = 1
+                    if vec_len(form_param) == 0 {
+                        vec_clear(&mut tmp)
+                        if dom_extract_attr(raw, ts, te, &a_nam, &mut tmp, &mut sl) == 1 {
+                            for q in 0..sl[1] { vec_push(form_param, tmp[sl[0] + q]) }
+                        }
+                    }
+                } else if dom_extra[nid] == 2 {
+                    // Store button value text in dom_href_s/l for rendering
+                    if dom_extract_attr(raw, ts, te, &a_val, dom_str, &mut sl) == 1 {
+                        dom_href_s[nid] = sl[0]  dom_href_l[nid] = sl[1]
+                    }
+                }
+            }
+
+            let self_close = (te > ts && raw[te - 1] == 47) || (dom_is_void(dom_str, d_ts, name_l) == 1)
+            if self_close == 0 {
+                cur_parent = nid
+            }
+
+            i = j + 1
+            text_st = vec_len(dom_str)
+            prev_ws = 1
+            continue
+        }
+
+        // HTML entities
+        if ch == 38 {
+            let mut j = i + 1
+            while j < n && j < i + 10 && raw[j] != 59 && raw[j] != 32 && raw[j] != 60 { j += 1 }
+            if j < n && raw[j] == 59 {
+                let el = j - (i + 1)
+                if el == 3 && dom_lower(raw[i + 1]) == 97 && dom_lower(raw[i + 2]) == 109 && dom_lower(raw[i + 3]) == 112 { ch = 38 }
+                else if el == 2 && dom_lower(raw[i + 1]) == 108 && dom_lower(raw[i + 2]) == 116 { ch = 60 }
+                else if el == 2 && dom_lower(raw[i + 1]) == 103 && dom_lower(raw[i + 2]) == 116 { ch = 62 }
+                else if el == 4 && dom_lower(raw[i + 1]) == 110 && dom_lower(raw[i + 2]) == 98 { ch = 32 }
+                else if el == 4 && dom_lower(raw[i + 1]) == 113 && dom_lower(raw[i + 2]) == 117 { ch = 34 }
+                else { ch = 39 }
+                i = j
+            }
+        }
+
+        // Decode UTF-8 / Latin-1 / ASCII into text node
+        if dom_is_ws(ch) == 1 {
+            if prev_ws == 0 {
+                vec_push(dom_str, 32)
+                text_ln += 1
+                prev_ws = 1
+            }
+        } else if ch == 195 && i + 1 < n && raw[i + 1] >= 128 && raw[i + 1] <= 191 {
+            let m = map_latin1(raw[i + 1] + 64)
+            i += 1
+            if m >= 33 { vec_push(dom_str, m)  text_ln += 1  prev_ws = 0 }
+        } else if ch == 194 && i + 1 < n && raw[i + 1] >= 128 && raw[i + 1] <= 191 {
+            let b2 = raw[i + 1]
+            i += 1
+            if b2 == 160 {
+                if prev_ws == 0 { vec_push(dom_str, 32)  text_ln += 1  prev_ws = 1 }
+            } else if b2 == 183 {
+                vec_push(dom_str, 45)  text_ln += 1  prev_ws = 0
+            } else {
+                let m = map_latin1(b2)
+                if m >= 33 { vec_push(dom_str, m)  text_ln += 1  prev_ws = 0 }
+            }
+        } else if ch == 226 && i + 2 < n && raw[i + 1] >= 128 && raw[i + 1] <= 191 && raw[i + 2] >= 128 && raw[i + 2] <= 191 {
+            let b2 = raw[i + 1]
+            let b3 = raw[i + 2]
+            i += 2
+            if b2 == 128 && (b3 == 147 || b3 == 148 || b3 == 144 || b3 == 145) { vec_push(dom_str, 45)  text_ln += 1  prev_ws = 0 }
+            else if b2 == 128 && (b3 == 152 || b3 == 153) { vec_push(dom_str, 39)  text_ln += 1  prev_ws = 0 }
+            else if b2 == 128 && (b3 == 156 || b3 == 157) { vec_push(dom_str, 34)  text_ln += 1  prev_ws = 0 }
+            else if b2 == 128 && b3 == 162 { vec_push(dom_str, 42)  text_ln += 1  prev_ws = 0 }
+            else if b2 == 128 && b3 == 166 { vec_push(dom_str, 46)  vec_push(dom_str, 46)  vec_push(dom_str, 46)  text_ln += 3  prev_ws = 0 }
+            else if b2 == 128 && b3 <= 139 && prev_ws == 0 { vec_push(dom_str, 32)  text_ln += 1  prev_ws = 1 }
+        } else if ch >= 240 && ch <= 247 && i + 3 < n && raw[i + 1] >= 128 && raw[i + 1] <= 191 {
+            i += 3
+        } else if ch >= 224 && ch <= 239 && i + 2 < n && raw[i + 1] >= 128 && raw[i + 1] <= 191 && raw[i + 2] >= 128 && raw[i + 2] <= 191 {
+            i += 2
+        } else if ch >= 196 && ch <= 223 && i + 1 < n && raw[i + 1] >= 128 && raw[i + 1] <= 191 {
+            i += 1
+        } else if ch >= 160 && ch <= 255 {
+            let m = map_latin1(ch)
+            if m >= 33 { vec_push(dom_str, m)  text_ln += 1  prev_ws = 0 }
+        } else if ch >= 33 && ch <= 126 {
+            vec_push(dom_str, ch)
+            text_ln += 1
+            prev_ws = 0
+        }
+        i += 1
+    }
+    if text_ln > 0 {
+        let tn = dom_new_node(dom_kind, dom_tag_s, dom_tag_l, dom_parent, dom_first, dom_last, dom_next, dom_id_s, dom_id_l, dom_cls_s, dom_cls_l, dom_href_s, dom_href_l, dom_sty_s, dom_sty_l, dom_bg_attr, dom_oc_s, dom_oc_l, dom_extra, 1, text_st, text_ln)
+        dom_append_child(dom_parent, dom_first, dom_last, dom_next, cur_parent, tn)
+    }
+}
