@@ -5,6 +5,7 @@ Chrome-style top tab strip, crisp symbolic vector icons, high-contrast Dark/Ligh
 built-in Ad & Tracker Blocker, Private Tabs, DevTools, Bookmarks, Find-in-Page, and live RAM meter.
 """
 
+import html
 import json
 import os
 import sys
@@ -382,6 +383,19 @@ def save_bookmarks(bms):
         pass
 
 
+def safe_download_path(directory: str, suggested: str) -> str:
+    base = os.path.basename((suggested or "download.bin").replace("\\", "/")).strip()
+    if not base or base in (".", ".."):
+        base = "download.bin"
+    root, ext = os.path.splitext(base)
+    candidate = os.path.join(directory, base)
+    n = 1
+    while os.path.exists(candidate):
+        candidate = os.path.join(directory, f"{root} ({n}){ext}")
+        n += 1
+    return candidate
+
+
 def get_rss_mb() -> int:
     try:
         with open("/proc/self/status", "r", encoding="utf-8") as f:
@@ -401,10 +415,12 @@ class PunkWebBrowser(Gtk.Window):
         self.connect("key-press-event", self.on_key_press)
 
         self.dark_mode = True
+        self.fullscreen = False
         self.adblock_enabled = True
         self.blocked_count = 0
         self.bookmarks = load_bookmarks()
         self.tabs = []       # list of dicts: {id, wv, pill, label, private}
+        self.closed_tabs = []  # stack of recently closed non-private URLs (Ctrl+Shift+T)
         self.active_tab = None
         self._tab_seq = 0
 
@@ -434,8 +450,12 @@ class PunkWebBrowser(Gtk.Window):
         tabstrip_outer.get_style_context().add_class("tabstrip-box")
         root.pack_start(tabstrip_outer, False, False, 0)
 
+        self.tabs_scroll = Gtk.ScrolledWindow()
+        self.tabs_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.tabs_scroll.set_overlay_scrolling(True)
         self.tabs_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        tabstrip_outer.pack_start(self.tabs_box, False, False, 0)
+        self.tabs_scroll.add(self.tabs_box)
+        tabstrip_outer.pack_start(self.tabs_scroll, True, True, 0)
 
         self.btn_newtab = Gtk.Button()
         self.btn_newtab.set_image(Gtk.Image.new_from_icon_name("list-add-symbolic", Gtk.IconSize.MENU))
@@ -627,6 +647,7 @@ class PunkWebBrowser(Gtk.Window):
         wv.connect("notify::uri", self.on_uri_changed)
         wv.connect("notify::estimated-load-progress", self.on_progress_changed)
         wv.connect("load-changed", self.on_load_changed)
+        wv.connect("load-failed", self.on_load_failed)
         wv.connect("mouse-target-changed", self.on_hover_link)
         wv.connect("create", self.on_create_popup)
         wv.connect("resource-load-started", self.on_resource_started)
@@ -694,6 +715,12 @@ class PunkWebBrowser(Gtk.Window):
     def close_tab(self, tab_obj):
         if tab_obj not in self.tabs:
             return
+        if not tab_obj["private"]:
+            uri = tab_obj["wv"].get_uri() or ""
+            if uri and not uri.startswith("about:"):
+                self.closed_tabs.append(uri)
+                if len(self.closed_tabs) > 25:
+                    self.closed_tabs.pop(0)
         idx = self.tabs.index(tab_obj)
         self.tabs.remove(tab_obj)
         self.tabs_box.remove(tab_obj["ebox"])
@@ -788,6 +815,27 @@ class PunkWebBrowser(Gtk.Window):
             self.status_left.set_text("Ready")
         self.update_nav_ui()
 
+    def on_load_failed(self, wv, _event, failing_uri, err):
+        # Ignore intentional cancellations (e.g. fast navigation away or stop button)
+        if err and getattr(err, "code", None) == 302:
+            return False
+        bg = "#0f172a" if self.dark_mode else "#f8fafc"
+        card = "#1e293b" if self.dark_mode else "#ffffff"
+        fg = "#f1f5f9" if self.dark_mode else "#0f172a"
+        sub = "#94a3b8" if self.dark_mode else "#475569"
+        safe_uri = html.escape(failing_uri or "")
+        safe_msg = html.escape(str(err.message if err and hasattr(err, "message") else err))
+        page = f"""<!doctype html><html><head><meta charset="utf-8"><title>Connection Error</title>
+<style>body{{margin:0;font-family:system-ui,sans-serif;background:{bg};color:{fg};display:flex;align-items:center;justify-content:center;min-height:100vh}}
+.box{{background:{card};padding:32px 36px;border-radius:14px;max-width:520px;box-shadow:0 12px 36px rgba(0,0,0,.25)}}
+h2{{margin:0 0 10px;font-size:20px}}p{{color:{sub};line-height:1.5;word-break:break-word}}
+button{{margin-top:16px;background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:14px;font-weight:600;cursor:pointer}}
+button:hover{{background:#1d4ed8}}</style></head><body><div class="box">
+<h2>Unable to load page</h2><p><strong>{safe_uri}</strong></p><p>{safe_msg}</p>
+<button onclick="location.reload()">Try Again</button></div></body></html>"""
+        wv.load_alternate_html(page, failing_uri or "about:blank", None)
+        return True
+
     def on_hover_link(self, wv, hit, _):
         if wv != self.cur_wv():
             return
@@ -835,9 +883,9 @@ class PunkWebBrowser(Gtk.Window):
         download.connect("finished", lambda d: self.status_left.set_text(f"Downloaded: {d.get_destination()}"))
 
     def _on_dl_dest(self, download, suggested):
-        dest = os.path.join(DOWNLOADS_DIR, suggested or "download.bin")
+        dest = safe_download_path(DOWNLOADS_DIR, suggested)
         download.set_destination("file://" + dest)
-        self.status_left.set_text(f"Downloading {suggested}...")
+        self.status_left.set_text(f"Downloading {os.path.basename(dest)}...")
         return True
 
     def on_key_press(self, _win, ev):
@@ -846,6 +894,10 @@ class PunkWebBrowser(Gtk.Window):
         alt = bool(ev.state & Gdk.ModifierType.MOD1_MASK)
         k = Gdk.keyval_name(ev.keyval)
 
+        if ctrl and shift and k in ("T", "t"):
+            if self.closed_tabs:
+                self.add_tab(self.closed_tabs.pop(), private=False)
+            return True
         if ctrl and k == "t":
             self.add_tab("https://www.google.es")
             self.url_entry.grab_focus()
@@ -857,9 +909,23 @@ class PunkWebBrowser(Gtk.Window):
             if self.active_tab:
                 self.close_tab(self.active_tab)
             return True
-        if ctrl and k == "Tab" and len(self.tabs) > 1:
+        if ctrl and k in ("Tab", "ISO_Left_Tab") and len(self.tabs) > 1:
             idx = self.tabs.index(self.active_tab)
-            self.switch_to_tab(self.tabs[(idx + 1) % len(self.tabs)])
+            delta = -1 if (shift or k == "ISO_Left_Tab") else 1
+            self.switch_to_tab(self.tabs[(idx + delta) % len(self.tabs)])
+            return True
+        if ctrl and k in ("1", "2", "3", "4", "5", "6", "7", "8", "9"):
+            n = int(k)
+            target_idx = len(self.tabs) - 1 if n == 9 else min(n - 1, len(self.tabs) - 1)
+            if 0 <= target_idx < len(self.tabs):
+                self.switch_to_tab(self.tabs[target_idx])
+            return True
+        if k == "F11":
+            if self.fullscreen:
+                self.unfullscreen()
+            else:
+                self.fullscreen()
+            self.fullscreen = not self.fullscreen
             return True
         if ctrl and k == "l":
             self.url_entry.grab_focus()
