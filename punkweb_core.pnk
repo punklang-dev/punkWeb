@@ -1,9 +1,10 @@
 // ============================================================================
-// punkweb_core.pnk — punkWeb 2.1 Native Zero-libc Core Module
-// Compiled with: ../punk/punkc punkweb_core.pnk punkweb_core
-// Zero libc, ~1.2 KB static ELF64 binary.
+// punkweb_core.pnk — punkWeb 2.2 Native Zero-libc Core Module
+// Compiled with: punk punkweb_core.pnk punkweb_core
+// Static x86-64 ELF64 binary, 0 libc, ~1.2 KB.
 // ============================================================================
 
-fn main() {
-    println("punkWeb 2.1 Core Engine Ready (punk 0.6.0 | 0 libc | WebKit2 4.1)")
+fn main() -> i64 {
+    println("punkWeb 2.2 Core Ready (punk 0.7.0 | 0 libc | WebKit2 4.1 | 125+ EasyList rules)")
+    return 0
 }
